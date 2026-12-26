@@ -13,21 +13,26 @@ jobs:
       - name: Dateien der Treiberfassung
         env: {GH_TOKEN: "${{ github.token }}"}
         run: |
-          gh api repos/intel/linux-npu-driver/releases/tags/v1.39.1 -q '.body' | head -c 5000; echo
-          mkdir npu; gh release download v1.39.1 -R intel/linux-npu-driver -D npu
-          cd npu; sha256sum *; ls -la
+          mkdir npu gpu; gh release download v1.39.1 -R intel/linux-npu-driver -D npu -p "*24*"
+          T=$(gh api repos/intel/compute-runtime/releases/latest -q .tag_name); echo "NEO $T"
+          gh api repos/intel/compute-runtime/releases/tags/$T -q .body | head -c 4000; echo
+          gh release download $T -R intel/compute-runtime -D gpu -p "*.deb"
+          G=$(gh api repos/intel/compute-runtime/releases/tags/$T -q .body | grep -o "intel-graphics-compiler/releases/download/[^/]*" | head -1 | sed "s,.*/,,"); echo "IGC $G"
+          gh release download "$G" -R intel/intel-graphics-compiler -D gpu -p "*.deb"
+          ls -la npu gpu; sha256sum npu/* gpu/*
       - name: Im Container
         run: |
           docker run --rm -v "$PWD:/w" -w /w python:3.13-slim-trixie bash -c '
           set -e; apt-get update -qq
-          apt-cache policy intel-opencl-icd libze1 libze-intel-gpu1 libtbb12 | grep -B1 -A2 Candidate || true
-          apt-get install -y --no-install-recommends intel-opencl-icd libze1 libtbb12 binutils 2>&1 | tail -30
-          mkdir /n; for t in npu/*24*.tar.gz; do tar -C /n -xf $t; done; find /n -type f | head -20
-          for d in $(find /n -name "*.deb"); do echo "== $d"; dpkg-deb -f $d Depends Version; dpkg-deb -c $d; dpkg-deb -x $d /n/x; done
-          for l in $(find /n/x -name "*.so*" -type f); do echo "-- $l"; ldd $l | grep "not found" || echo vollstaendig; done
-          pip install -q --root-user-action=ignore --no-deps openvino==2026.5.1 numpy==2.5.5 onnxruntime==1.32.0 flatbuffers packaging protobuf certifi
+          apt-get install -y -qq --no-install-recommends ocl-icd-libopencl1 libze1 libtbb12 binutils >/dev/null 2>&1; dpkg -s ocl-icd-libopencl1 libze1 libtbb12 | grep "^Version"
+          mkdir -p /n /g; tar -C /n -xf npu/*24*.tar.gz; for d in /n/*.deb; do dpkg-deb -x $d /n/x; done
+          for d in gpu/*.deb; do case $d in *dev*|*tools*|*ocloc*) ;; *) echo "== $d"; dpkg-deb -f $d Depends; dpkg-deb -x $d /g;; esac; done
+          find /g -type f -size +100k | xargs ls -la; cat /g/etc/OpenCL/vendors/*
+          cp -a /g/usr/. /usr/; mkdir -p /etc/OpenCL; cp -a /g/etc/OpenCL/. /etc/OpenCL/; [ -d /g/usr/local ] && ldconfig; cp -a /n/x/usr/lib/x86_64-linux-gnu/. /usr/lib/x86_64-linux-gnu/; ldconfig
+          for l in $(find /g -name "*.so*" -type f) /usr/lib/x86_64-linux-gnu/libopenvino_intel_npu_compiler.so; do ldd $l | grep "not found" && echo "fehlt fuer $l" || true; done
+          pip install -q --root-user-action=ignore --no-deps openvino==2026.5.1 numpy==2.5.5 onnxruntime==1.32.0 flatbuffers packaging protobuf certifi 2>/dev/null
           L=/usr/local/lib/python3.13/site-packages/openvino/libs
-          C=$(find /n/x -name "libnpu_driver_compiler.so"); nm -D --defined-only $C | grep -c vcl; cp $C $L/libopenvino_intel_npu_compiler_loader.so
+          ln -s /usr/lib/x86_64-linux-gnu/libopenvino_intel_npu_compiler*.so $L/
           export KLARRAW_DATA=/w/daten; mkdir -p daten
           python - <<P
           import time, openvino as ov
