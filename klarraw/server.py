@@ -253,19 +253,17 @@ ROOM = 45  # bytes per pixel, see the memory taken by pipeline.begin
 class Watch:
     """New pictures in a folder and the folders in it are processed by themselves."""
 
-    EVERY = 15  # seconds between two looks
-    AGAIN = 120  # until the next try after a full drive and the like
-    KEYS = ("on", "folder", "out", "device", "existing", "settings")
+    KEYS = ("on", "folder", "out", "device", "every", "existing", "settings")
 
     def __init__(self):
         self.lock = threading.RLock()  # the ledger and its file
         self.wake, self.stop = threading.Event(), threading.Event()
         self.thread, self.ledger, self.version = None, None, 0
-        self.ready, self.later = [], {}  # to be done; and not before a certain time
-        self._took = 0  # seconds the last look needed
+        self.success = False
+        self.next = 0.0  # when to go through the folders again
         self.state = {
-            "on": False, "folder": "", "out": "", "device": "cpu", "existing": False, "settings": {},
-            "running": False, "items": [], "message": "", "looked": 0, "waiting": 0,
+            "on": False, "folder": "", "out": "", "device": "cpu", "every": 15, "existing": False, "settings": {},
+            "running": False, "items": [], "message": "", "looked": 0, "waiting": 0, "copying": 0,
         }  # fmt: skip
 
     def file(self):
@@ -286,9 +284,11 @@ class Watch:
         self.state.update({k: d[k] for k in self.KEYS if k in d})
         if self.state["on"]:
             self.ledger = self._ledger(d.get("known"))
-            self._go()
+            self.now()
 
-    def _go(self):
+    def now(self):
+        """Look right away."""
+        self.next = 0.0
         if not (self.thread and self.thread.is_alive()):
             self.thread = threading.Thread(target=self._run, daemon=True)
             self.thread.start()
@@ -312,54 +312,72 @@ class Watch:
                 raise
             if fresh:
                 self.state["items"] = []
-            self.ledger, self.ready, self.later = ledger, [], {}
+            self.ledger = ledger
             self.version += 1
             self.stop.clear()
             self._save()
-        self._go()
+        self.now()
 
     def off(self):
         with self.lock:
-            self.state.update(on=False, message="")
+            self.state.update(on=False, message="", copying=0)
             self.version += 1
             self.stop.set()
             self._save()
         self.wake.set()
 
     def _run(self):
+        """Asleep nearly all the time: until the next look, or until a file just being copied
+        may be complete."""
         pause = 0
         while True:
             self.wake.wait(pause)
             self.wake.clear()
-            if self.state["on"]:
-                try:
+            pause = None
+            if not self.state["on"]:
+                continue
+            try:
+                if time.monotonic() >= self.next:
                     self._look()
-                    self.state["message"] = ""
-                    if self.ready and not BATCH.state["running"]:
-                        self._work()
-                except OSError as e:
-                    self.state["message"] = f"Der Ordner ist gerade nicht erreichbar: {e.strerror or e}"
-                except Exception as e:
-                    log(traceback.format_exc())
-                    self.state["message"] = f"Unerwarteter Fehler: {e}"
-            # a huge folder is not to be read all the time
-            pause = self._pause() if self.state["on"] else 3600
-
-    def _pause(self):
-        return max(self.EVERY, 10 * self._took)
+                ready = self._ready()
+                self.state["message"] = ""
+                if ready and not BATCH.state["running"]:
+                    if self._work():
+                        self.next = 0.0  # whoever copies pictures often copies more
+                    pause = 1
+                    continue
+            except OSError as e:
+                self.state["message"] = f"Der Ordner ist gerade nicht erreichbar: {e.strerror or e}"
+                self.next = time.monotonic() + self.state["every"] * 60
+            except Exception as e:
+                log(traceback.format_exc())
+                self.state["message"] = f"Unerwarteter Fehler: {e}"
+                self.next = time.monotonic() + self.state["every"] * 60
+            if BATCH.state["running"]:
+                continue  # its end wakes us
+            due = self.ledger.due()
+            pause = max(self.next - time.monotonic(), 0.05)
+            pause = pause if due is None else min(pause, due)
 
     def _look(self):
         with self.lock:
-            t = time.monotonic()
-            self.ready = [p for p in self.ledger.look() if t >= self.later.get(p, 0)]
-            self._took = time.monotonic() - t
+            self.next = time.monotonic() + self.state["every"] * 60  # first: `now` may come meanwhile
+            self.ledger.look()
             self.state["looked"] = time.time()
             if self.ledger.changed:
                 self._save()
 
+    def _ready(self):
+        with self.lock:
+            ready = self.ledger.ready()
+            self.state["copying"] = len(self.ledger.pending) - len(ready)
+        return ready
+
     def _work(self):
+        """-> whether anything came of it: after a full drive the next try has time"""
         if not BUSY.acquire(timeout=1):
-            return
+            return False
+        self.success = False
         try:
             self.state["running"] = True
             st = pipeline.Settings.of({**self.state["settings"], "device": self.state["device"]})
@@ -368,20 +386,18 @@ class Watch:
         finally:
             self.state.update(running=False, waiting=0)
             BUSY.release()
+        return self.success
 
     def _jobs(self, version):
-        """The new pictures, looking again now and then. Ends when there are none, when the
-        settings change, and for a batch someone has started."""
-        given, looked = set(), time.monotonic()
+        """The new pictures. Ends when there are none, when the settings change, and for a batch
+        someone has started."""
+        given = set()
         while self.state["on"] and version == self.version and not BATCH.state["running"]:
-            if time.monotonic() - looked > self._pause():
-                self._look()
-                looked = time.monotonic()
-            open_ = [p for p in self.ready if p not in given]
-            self.state["waiting"] = max(len(open_) - 1, 0)
-            path = open_[0] if open_ else None
-            if path is None:
+            ready = [p for p in self._ready() if p not in given]
+            self.state["waiting"] = max(len(ready) - 1, 0)
+            if not ready:
                 return
+            path = ready[0]
             given.add(path)
             rel = path.relative_to(self.ledger.folder)
             base = Path(self.state["out"]) / rel.parent if self.state["out"] else path.parent / "KlarRaw"
@@ -391,10 +407,11 @@ class Watch:
 
     def _done(self, path, item):
         with self.lock:
-            if item.get("again"):
-                self.later[path] = time.monotonic() + self.AGAIN
-            elif item["state"] != "abgebrochen" and self.ledger.folder in path.parents:
-                self.ledger.done(path, item["state"])
+            if item["state"] == "abgebrochen" or self.ledger.folder not in path.parents:
+                return
+            self.success |= not item.get("again")
+            self.ledger.done(path, None if item.get("again") else item["state"])
+            if self.ledger.changed:
                 self._save()
 
 
@@ -597,8 +614,15 @@ def api_watch(q):
         raise Refused("Der Zielordner darf nicht der überwachte Ordner oder ein Ordner darüber sein")
     st = pipeline.Settings.of({**q.get("settings", {}), "device": q.get("device", "cpu")})
     ready_to_go(st, out or src)
-    WATCH.set(folder=str(src), out=str(out or ""), device=st.device, existing=bool(q.get("existing")),
-              settings=asdict(st))  # fmt: skip
+    WATCH.set(folder=str(src), out=str(out or ""), device=st.device,
+              every=min(max(int(q.get("every") or 15), 1), 1440), existing=bool(q.get("existing")), settings=asdict(st))  # fmt: skip
+    return {}
+
+
+def api_look(q):
+    """Do not wait for the next look into the watched folder."""
+    if WATCH.state["on"]:
+        WATCH.now()
     return {}
 
 

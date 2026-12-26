@@ -3,9 +3,12 @@ Benachrichtigungen, denn die gibt es auf Netzlaufwerken und Unraids Freigaben ni
 
 import json
 import os
+import time
 from pathlib import Path
 
 BEFORE, FAILED = "vorher", "Fehler"
+QUIET = 60  # seconds a file must not have changed to count as completely copied
+STALLED = 900  # the same where its end is still empty: space was reserved, the copy has stopped
 
 
 class Ledger:
@@ -16,7 +19,7 @@ class Ledger:
         self.folder, self.out, self.wanted = Path(folder), out and Path(out), wanted
         self.known = dict(known or {})
         self.changed = False  # since it was last written down
-        self._last = {}
+        self.pending = {}  # new ones: path -> [stamp, unchanged since, seconds to wait]
 
     def _files(self):
         def fail(error):
@@ -49,7 +52,7 @@ class Ledger:
         self.changed = True
 
     def look(self):
-        """New pictures, complete ones only: unchanged since the last look."""
+        """Go through the folders for new pictures."""
         here = dict(self._files())
         for rel, k in self.known.items():
             if rel not in here and not k[3]:
@@ -73,16 +76,45 @@ class Ledger:
                 self.known[rel] = [*self.known.pop(old)[:3], False]
                 self.changed = True
                 continue
-            fresh[rel] = stamp
-        ready = [here[rel] for rel, stamp in fresh.items() if stamp[0] and self._last.get(rel) == stamp]
-        self._last = fresh
-        return ready
+            fresh[rel] = self.pending.get(rel) or [stamp, time.monotonic(), QUIET]
+        self.pending = fresh
 
-    def done(self, path, state):
+    def ready(self):
+        """The new pictures that are completely there. Touches only those not yet dealt with."""
+        out = []
+        for rel, entry in list(self.pending.items()):
+            p, now = self.folder / rel, time.monotonic()
+            try:
+                stamp = self.stamp(p)
+                if stamp != entry[0]:
+                    entry[:] = [stamp, now, QUIET]
+                if now - entry[1] >= entry[2] == QUIET and not self._end(p):
+                    entry[2] = STALLED
+            except FileNotFoundError:
+                del self.pending[rel]
+                continue
+            if now - entry[1] >= entry[2]:
+                out.append(p)
+        return out
+
+    @staticmethod
+    def _end(path):
+        """Is there anything in the last bytes? No camera leaves them empty."""
+        with open(path, "rb") as f:
+            f.seek(max(os.fstat(f.fileno()).st_size - 4096, 0))
+            return any(f.read(4096))
+
+    def due(self):
+        """Seconds until it is worth asking `ready` again; None: nothing is pending."""
+        now = time.monotonic()
+        return min((max(e[1] + e[2] - now, 1) for e in self.pending.values()), default=None)
+
+    def done(self, path, state=None):
+        """Dealt with; without a state it is found again by the next look."""
         rel = path.relative_to(self.folder).as_posix()
-        stamp = self._last.pop(rel, None)
-        if stamp:
-            self.known[rel] = [*stamp, state, False]
+        entry = self.pending.pop(rel, None)
+        if entry and state:
+            self.known[rel] = [*entry[0], state, False]
             self.changed = True
 
 

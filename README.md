@@ -82,8 +82,11 @@ Unterordnern verarbeitet KlarRaw dann von selbst, mit eigener Wahl unter „Rech
 - Die Ergebnisse liegen in einem Unterordner `KlarRaw` neben den Bildern, also in `Fotos_1/KlarRaw`,
   `Fotos_2/KlarRaw` und so weiter. Mit eigenem Zielordner bleibt die Ordnerstruktur dort erhalten.
 - Verarbeitet wird, was nach dem Einschalten dazukommt; auf Wunsch auch, was schon da ist.
-- KlarRaw sieht alle 15 Sekunden nach und beginnt mit einem Bild, wenn es sich zwischen zwei Blicken
-  nicht mehr geändert hat, also vollständig kopiert ist. Bei sehr großen Ordnern wird seltener nachgesehen.
+- Wie oft KlarRaw nachsieht, ist einstellbar, vorgegeben sind 15 Minuten. Dazwischen schläft die
+  Überwachung. „Jetzt nachsehen“ wartet nicht so lange.
+- Ein Bild, das gerade kopiert wird, bleibt liegen, bis es sich eine Minute lang nicht mehr geändert hat.
+  Ist sein Ende noch leer, weil die Kopie stockt, wartet KlarRaw eine Viertelstunde. Ändert sich die Datei
+  während des Entrauschens doch noch, wird das Ergebnis verworfen und das Bild später neu verarbeitet.
 - Modell, Stärke, Schärfe und Ausgabe gelten so, wie sie beim Einschalten eingestellt waren.
 - Die Überwachung bleibt nach einem Neustart an und holt nach, was inzwischen dazukam.
 - Umbenannte Ordner werden nicht noch einmal verarbeitet, vorhandene Ergebnisse nie überschrieben.

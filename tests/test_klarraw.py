@@ -480,6 +480,10 @@ class Watching(unittest.TestCase):
         t = tempfile.TemporaryDirectory()
         self.addCleanup(t.cleanup)
         self.d = Path(t.name)
+        self.clock = 1000.0
+        m = mock.patch.object(watch.time, "monotonic", lambda: self.clock)
+        m.start()
+        self.addCleanup(m.stop)
         self.put("Fotos_1/alt.ARW")
         self.book = watch.Ledger(self.d, None, server.new_raw)
         self.book.baseline()
@@ -491,7 +495,10 @@ class Watching(unittest.TestCase):
         return p
 
     def look(self):
-        return [p.relative_to(self.d).as_posix() for p in self.book.look()]
+        """A look, and what is ready a good minute after the last one."""
+        self.clock += 61
+        self.book.look()
+        return [p.relative_to(self.d).as_posix() for p in self.book.ready()]
 
     def test_only_new_and_complete_pictures(self):
         self.put("Fotos_2/a.ARW")
@@ -503,11 +510,38 @@ class Watching(unittest.TestCase):
         self.put("Fotos_2/a.ARW", b"xy")
         self.assertEqual(self.look(), ["Fotos_2/tief/b.RAF"])
         self.assertEqual(self.look(), ["Fotos_2/a.ARW", "Fotos_2/tief/b.RAF"])
-        for p in self.book.look():
+        for p in self.book.ready():
             self.book.done(p, "fertig")
         self.assertEqual(self.look(), [])
         again = watch.Ledger(self.d, None, server.new_raw, json.loads(json.dumps(self.book.known)))
-        self.assertEqual((again.look(), again.look()), ([], []))  # after a restart
+        again.look()
+        self.assertNotIn("Fotos_2/a.ARW", again.pending)  # after a restart
+
+    def test_a_picture_in_the_middle_of_being_copied(self):
+        self.look()
+        self.assertIsNone(self.book.due())
+        p = self.put("Fotos_2/a.ARW", b"x" * 9000)
+        self.book.look()
+        self.assertEqual(self.book.due(), 60)
+        for n in range(5):  # growing, for minutes
+            self.clock += 59
+            self.put("Fotos_2/a.ARW", b"x" * (9001 + n))
+            self.assertEqual(self.book.ready(), [])
+        self.clock += 61
+        self.assertEqual(self.book.ready(), [p])
+        self.book.done(p, "fertig")
+        # Windows reserves the whole size first; then the copy stops half way
+        q = self.put("Fotos_2/b.ARW", b"x" * 5000 + b"\0" * 5000)
+        self.book.look()
+        self.clock += 61
+        self.assertEqual(self.book.ready(), [])
+        self.assertGreater(self.book.due(), 800)
+        self.put("Fotos_2/b.ARW", b"x" * 10000)
+        self.assertEqual(self.book.ready(), [])
+        self.clock += 61
+        self.assertEqual(self.book.ready(), [q])
+        q.unlink()
+        self.assertEqual(self.book.ready(), [])
 
     def test_renaming_and_a_drive_that_was_away(self):
         (self.d / "Fotos_1").rename(self.d / "Fotos_1 Urlaub")
@@ -588,7 +622,9 @@ class Running(unittest.TestCase):
         (self.d / "Fotos_1").mkdir()
         (self.d / "Fotos_1/alt.ARW").write_bytes(b"x")
         w = server.Watch()
-        w.EVERY = 0.05
+        m = mock.patch.object(watch, "QUIET", 0.05)
+        m.start()
+        self.addCleanup(m.stop)
 
         def until(what):
             end = time.time() + 5
@@ -601,17 +637,21 @@ class Running(unittest.TestCase):
             (self.d / "Fotos_2").mkdir()
             (self.d / "Fotos_2/neu.ARW").write_bytes(b"x")
             (self.d / "Fotos_2/voll.ARW").write_bytes(b"x")
+            server.api_look({})
             result = self.d.resolve() / "Fotos_2/KlarRaw/neu-KlarRaw.dng"
             until(lambda: result.exists() and len(w.state["items"]) == 2 and not w.state["running"])
             self.assertEqual(result.read_bytes(), b"npu")
             self.assertFalse((self.d / "Fotos_1/KlarRaw").exists())
-            # a full drive is no reason to give the picture up
+            # a full drive is no reason to give the picture up, nor to try it over and over
+            time.sleep(0.5)
             self.assertNotIn("Fotos_2/voll.ARW", w.ledger.known)
+            self.assertLess(self.log.count(("begin", "voll.ARW")), 3)
             server.api_watch({"on": True, "folder": str(self.d), "device": "cpu", "existing": True, "settings": {}})
             until(lambda: (self.d / "Fotos_1/KlarRaw/alt-KlarRaw.dng").exists())
             server.api_watch({"on": False})
             until(lambda: not w.state["running"])
             (self.d / "Fotos_2/spaeter.ARW").write_bytes(b"x")
+            server.api_look({})
             time.sleep(0.3)
             self.assertFalse((self.d / "Fotos_2/KlarRaw/spaeter-KlarRaw.dng").exists())
             saved = watch.read(w.file())

@@ -81,10 +81,12 @@
         <label for="wout">Zielordner</label>
         <div class="row"><input id="wout" spellcheck="false" placeholder="Unterordner KlarRaw, jeweils neben den Bildern"><button type="button" data-browse="wout">Wählen</button></div>
         <div id="wdevice-row" hidden><label for="wdevice">Rechnen auf</label><select id="wdevice"></select></div>
+        <label for="wevery">Nach neuen Bildern sehen</label>
+        <select id="wevery"><option value="1">jede Minute</option><option value="5">alle 5 Minuten</option><option value="15">alle 15 Minuten</option><option value="30">alle 30 Minuten</option><option value="60">jede Stunde</option></select>
         <label class="check"><input type="checkbox" id="wexisting"> Auch die Bilder verarbeiten, die jetzt schon da sind</label>
         <p class="hint">Modell, Stärke, Schärfe und Ausgabe gelten so, wie sie beim Einschalten links stehen.</p>
       </div>
-      <div class="row" id="wbar"><button type="button" id="won" class="primary">Einschalten</button><button type="button" id="woff" hidden>Ausschalten</button><span id="wstate" role="status"></span></div>
+      <div class="row" id="wbar"><button type="button" id="won" class="primary">Einschalten</button><button type="button" id="wnow" hidden>Jetzt nachsehen</button><button type="button" id="woff" hidden>Ausschalten</button><span id="wstate" role="status"></span></div>
       <p class="hint" id="wactive"></p>
       <div id="wlist"></div>
     </section>

@@ -110,7 +110,7 @@ async function poll() {
   const s = await call("status"), b = s.batch, was = running;
   running = b.running;
   downloads(s.downloads); $("doing").textContent = s.doing; $("doing").hidden = !s.doing;
-  drawWatch(s.watch, s.now);
+  drawWatch(s.watch);
   if (!b.items.length || (!running && !was)) return;
   const done = b.items.reduce((a, i) => a + (["wartet", "läuft"].includes(i.state) ? i.progress : 1), 0);
   const count = (st) => b.items.filter((i) => i.state === st).length;
@@ -140,27 +140,29 @@ function row(i) {
 }
 
 // ---- watched folder
-function drawWatch(w, now) {
-  const key = JSON.stringify([w, w.message ? 0 : Math.floor((now - w.looked) / 10)]);
+function drawWatch(w) {
+  const key = JSON.stringify(w);
   if (key === watchKey) return;
   watchKey = key;
-  $("won").textContent = w.on ? "Änderungen übernehmen" : "Einschalten"; $("woff").hidden = !w.on;
+  $("won").textContent = w.on ? "Änderungen übernehmen" : "Einschalten"; $("woff").hidden = $("wnow").hidden = !w.on;
   $("tab-watch").textContent = w.on ? "Überwachung an" : "Überwachung";
   const busy = w.items.some((i) => i.state === "läuft");
-  $("wstate").textContent = !w.on ? "Aus" : w.message || (busy ? "Verarbeitet neue Bilder" + (w.waiting ? `, ${w.waiting} warten` : "") : w.looked ? "Wartet auf neue Bilder" : "Liest den Ordner …");
+  $("wstate").textContent = !w.on ? "Aus" : w.message || (busy ? "Verarbeitet neue Bilder" + (w.waiting ? `, ${w.waiting} warten` : "") : w.copying ? `${w.copying} neu, wartet auf das Ende des Kopierens` : w.looked ? "Wartet auf neue Bilder" : "Liest den Ordner …");
   $("wstate").className = w.on && w.message ? "Fehler" : w.on ? "fertig" : "";
   const s = w.settings, m = models.find((m) => m.id === s.model), d = devices.find((d) => d.id === w.device);
   $("wactive").textContent = !w.on ? "" : [`Überwacht ${w.folder}`, `Ergebnisse ${w.out ? "in " + w.out : "in KlarRaw neben den Bildern"}`, m ? m.name : "Modell automatisch",
-    "Schärfe " + [...$("sharpen").options].find((o) => o.value === s.sharpen).textContent, d && devices.length > 1 && d.name].filter(Boolean).join(" · ");
+    "Schärfe " + [...$("sharpen").options].find((o) => o.value === s.sharpen).textContent, d && devices.length > 1 && d.name, [...$("wevery").options].find((o) => +o.value === w.every)?.textContent,
+    w.looked && "zuletzt nachgesehen " + new Date(w.looked * 1000).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" })].filter(Boolean).join(" · ");
   $("wlist").replaceChildren(...(w.items.length ? [table(w.items.slice().reverse().map((i) => [new Date(i.at * 1000).toLocaleString("de-DE", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }), ...row(i)]), ["Beginn", "Datei", "Status", "Modell, Stärke", "Zeit"])] : []));
 }
 $("won").onclick = guard(async () => {
   $("won").disabled = true;
   try {
-    await call("watch", { on: true, folder: $("wfolder").value.trim(), out: $("wout").value.trim(), device: $("wdevice").value || "cpu", existing: $("wexisting").checked, settings: settings() });
+    await call("watch", { on: true, folder: $("wfolder").value.trim(), out: $("wout").value.trim(), device: $("wdevice").value || "cpu", every: +$("wevery").value, existing: $("wexisting").checked, settings: settings() });
     $("wexisting").checked = false; await poll();
   } finally { $("won").disabled = false; }
 });
+$("wnow").onclick = guard(async () => { await call("look"); await poll(); });
 $("woff").onclick = guard(async () => { await call("watch", { on: false }); await poll(); });
 
 // ---- comparison
@@ -280,7 +282,7 @@ guard(async () => {
   if (!$("threads").value) $("threads").value = 0;
   $("folder").value = init.saved.folder || ""; $("out").value = init.saved.out || ""; $("recursive").checked = !!init.saved.recursive; $("existing").value = init.saved.existing || "skip";
   const st = await call("status");
-  $("wfolder").value = st.watch.folder; $("wout").value = st.watch.out;
+  $("wfolder").value = st.watch.folder; $("wout").value = st.watch.out; $("wevery").value = st.watch.every;
   await loadDevices(s.device, st.watch.device);
   paint(); drawModels();
   running = st.batch.running;
