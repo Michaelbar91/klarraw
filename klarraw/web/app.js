@@ -1,0 +1,231 @@
+"use strict";
+const $ = (id) => document.getElementById(id);
+const token = document.querySelector("meta[name=token]").content;
+let init, files = [], outDir = "", models = [], preview = null, spot = [0.5, 0.5], running = false, listKey = "", comparing = 0;
+
+async function call(name, data = {}) {
+  let r;
+  try {
+    r = await fetch("/api/" + name, { method: "POST", headers: { "X-KlarRaw": token }, body: JSON.stringify(data) });
+  } catch { throw new Error("KlarRaw antwortet nicht mehr. Bitte neu starten."); }
+  const d = await r.json();
+  if (!r.ok) throw new Error(d.error);
+  return d;
+}
+const fail = (e) => { $("error").textContent = e ? e.message : ""; $("error").hidden = !e; };
+const guard = (f) => async (...a) => { try { fail(); await f(...a); } catch (e) { fail(e); } };
+function el(tag, props = {}, ...kids) { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; }
+const time = (s) => s < 90 ? Math.round(s) + " s" : s < 5400 ? Math.round(s / 60) + " min" : (s / 3600).toFixed(1).replace(".", ",") + " h";
+
+const settings = () => ({
+  model: $("model").value, auto_strength: $("auto_strength").checked, luma: +$("luma").value, chroma: +$("chroma").value,
+  sharpen: $("sharpen").value, lens: $("lens").checked, hot_pixels: $("hot_pixels").checked, jpeg: $("jpeg").checked, threads: +$("threads").value });
+const request = () => ({ folder: $("folder").value.trim(), out: $("out").value.trim(), recursive: $("recursive").checked, existing: $("existing").value, settings: settings() });
+
+function paint() {
+  $("luma-out").textContent = $("luma").value + " %";
+  $("chroma-out").textContent = $("chroma").value + " %";
+  $("luma-row").hidden = $("auto_strength").checked;
+  const m = models.find((m) => m.id === $("model").value);
+  $("model-note").textContent = m ? m.note : "Okeinla für Bayer (Sony, Samsung), Greycard für X-Trans (Fujifilm)";
+}
+
+function tab(name) {
+  for (const t of ["batch", "compare", "models"]) {
+    $("view-" + t).hidden = t !== name;
+    $("tab-" + t).setAttribute("aria-selected", t === name);
+  }
+  if (name === "compare" && files.length && !preview) guard(loadPreview)();
+}
+for (const t of ["batch", "compare", "models"]) $("tab-" + t).onclick = () => tab(t);
+
+// ---- folder and list
+let scanNo = 0;
+async function scan() {
+  const n = ++scanNo;
+  files = []; preview = null; previewNo++; $("stage").hidden = true; $("results").replaceChildren(); $("compare").disabled = true;
+  if ($("folder").value.trim()) {
+    $("summary").textContent = "Ordner wird gelesen …";
+    try {
+      const d = await call("files", request());
+      if (n !== scanNo) return;
+      files = d.files; outDir = d.out;
+    } catch (e) { $("summary").textContent = "Kein Ordner geladen"; $("go").disabled = true; $("cfile").replaceChildren(); throw e; }
+  }
+  $("cfile").replaceChildren(...files.map((f) => el("option", { value: f.path, textContent: f.name })));
+  $("cinfo").textContent = files.length ? "" : "Zuerst links einen RAW-Ordner wählen.";
+  if (!running) idle();
+  if (!$("view-compare").hidden && files.length) await loadPreview();
+}
+function idle() {
+  listKey = "";
+  $("go").disabled = !files.length; $("go").hidden = false; $("stop").hidden = true; $("total").hidden = true;
+  $("summary").textContent = files.length ? `${files.length} RAW-Datei${files.length > 1 ? "en" : ""} → ${outDir}` : $("folder").value.trim() ? "Keine RAW-Dateien in diesem Ordner" : "Noch kein Ordner gewählt";
+  $("list").replaceChildren(...(files.length ? [table(files.map((f) => [f.name, f.mb + " MB"]), ["Datei", "Größe"])] : []));
+}
+function table(rows, head) {
+  const cell = (tag, c, i) => c instanceof Node ? el(tag, {}, c) : el(tag, { textContent: c, className: i && i === head.length - 1 ? "num" : "" });
+  return el("table", {}, el("thead", {}, el("tr", {}, ...head.map((h, i) => cell("th", h, i)))),
+    el("tbody", {}, ...rows.map((r) => el("tr", {}, ...r.map((c, i) => cell("td", c, i))))));
+}
+
+$("go").onclick = guard(async () => {
+  const need = $("model").value === "auto" ? ["okeinla", "greycard-best"] : [$("model").value];
+  if (models.some((m) => need.includes(m.id) && !m.ready)) { tab("models"); throw new Error("Bitte zuerst laden: " + models.filter((m) => need.includes(m.id) && !m.ready).map((m) => m.name).join(", ")); }
+  await call("start", request()); running = true; await poll();
+});
+$("stop").onclick = guard(async () => { $("stop").disabled = true; await call("stop"); });
+$("show").onclick = guard(() => call("open", { path: $("show").dataset.path }));
+
+async function poll() {
+  const s = await call("status"), b = s.batch, was = running;
+  running = b.running;
+  downloads(s.downloads);
+  if (!b.items.length || (!running && !was)) return;
+  const done = b.items.reduce((a, i) => a + (["wartet", "läuft"].includes(i.state) ? i.progress : 1), 0);
+  const count = (st) => b.items.filter((i) => i.state === st).length;
+  $("go").hidden = running; $("stop").hidden = !running; if (!running) $("stop").disabled = false;
+  $("total").hidden = !running; $("total").value = done / b.items.length;
+  $("show").hidden = !init.windows || !count("fertig"); $("show").dataset.path = b.out;
+  // time left from finished files alone; skipped ones cost nothing
+  const real = b.items.filter((i) => i.seconds), open = b.items.filter((i) => ["wartet", "läuft"].includes(i.state));
+  const now = b.items.find((i) => i.state === "läuft");
+  const per = real.length ? real.reduce((a, i) => a + i.seconds, 0) / real.length : now && now.progress > 0.1 ? (s.now - now.started) / now.progress : 0;
+  const left = per * (open.length - (now ? now.progress : 0));
+  $("summary").textContent = running
+    ? `${b.items.length - open.length} von ${b.items.length} erledigt` + (per ? `, noch etwa ${time(left)}` : "")
+    : [`${count("fertig")} fertig`, count("übersprungen") && `${count("übersprungen")} übersprungen`, count("Fehler") && `${count("Fehler")} mit Fehler`, count("abgebrochen") && `${count("abgebrochen")} abgebrochen`].filter(Boolean).join(", ") + ` → ${b.out}`;
+  const key = JSON.stringify(b.items);
+  if (key !== listKey) {
+    listKey = key;
+    $("list").replaceChildren(table(b.items.map((i) => {
+      const st = el("span", { className: i.state, textContent: i.state === "läuft" ? `läuft, ${Math.round(i.progress * 100)} %` : i.state });
+      const m = models.find((m) => m.id === i.model);
+      const w = el("div", {}, st); if (i.note) w.append(el("span", { className: "note", textContent: i.note }));
+      return [i.name, w, m ? `${m.name}, ${Math.round(i.luma * 100)} %` : "", i.seconds ? time(i.seconds) : ""];
+    }), ["Datei", "Status", "Modell, Stärke", "Zeit"]));
+  }
+  $("go").disabled = !files.length;
+}
+
+// ---- comparison
+let previewNo = 0, previewing = Promise.resolve();
+async function loadPreview() {
+  if (!$("cfile").value) return;
+  const n = ++previewNo, before = previewing;
+  let done;
+  previewing = new Promise((r) => { done = r; });
+  $("results").replaceChildren(); $("compare").disabled = true; $("stage").hidden = true; preview = null;
+  $("cinfo").textContent = "Vorschau wird erzeugt …";
+  let p;
+  try {
+    await before; // one at a time, and only the picture chosen last
+    if (n !== previewNo || !$("cfile").value) return;
+    p = await call("preview", { file: $("cfile").value, settings: settings() });
+  } catch (e) { if (n === previewNo) $("cinfo").textContent = ""; throw e; } finally { done(); }
+  if (n !== previewNo) return;
+  preview = p; spot = [0.5, 0.5];
+  $("preview").onload = mark; $("preview").src = p.image; $("stage").hidden = false; $("compare").disabled = false;
+  $("cinfo").textContent = `${p.camera}, ISO ${p.iso || "unbekannt"}, ${p.kind === "bayer" ? "Bayer" : "X-Trans"}. ${p.lens || "Objektiv unbekannt"}: ${p.corrected ? "Korrekturdaten vorhanden" : "keine Korrekturdaten"}. Automatisch: ${models.find((m) => m.id === p.auto).name}. Ins Bild klicken, um den Ausschnitt zu setzen.`;
+}
+function mark() {
+  if (!preview) return;
+  const w = $("preview").clientWidth, h = $("preview").clientHeight, fw = Math.min(1, preview.crop / preview.width), fh = Math.min(1, preview.crop / preview.height);
+  const clamp = (v, f) => Math.min(Math.max(v - f / 2, 0), 1 - f);
+  Object.assign($("frame").style, { width: fw * w + "px", height: fh * h + "px", left: clamp(spot[0], fw) * w + "px", top: clamp(spot[1], fh) * h + "px" });
+}
+addEventListener("resize", mark);
+$("stage").onclick = (e) => { const r = $("preview").getBoundingClientRect(); spot = [(e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height]; mark(); };
+$("cfile").onchange = guard(loadPreview);
+let pan = [0, 0];
+function drag(view) {
+  view.onpointerdown = (e) => {
+    const s = [e.clientX - pan[0], e.clientY - pan[1]]; view.setPointerCapture(e.pointerId); e.preventDefault();
+    view.onpointermove = (m) => { const lim = (v, d) => Math.max(Math.min(v, d), -d); const r = Math.max(0, (832 - view.clientWidth) / 2), q = Math.max(0, (832 - view.clientHeight) / 2);
+      pan = [lim(m.clientX - s[0], r), lim(m.clientY - s[1], q)]; place(); };
+    view.onpointerup = view.onpointercancel = () => { view.onpointermove = null; };
+  };
+}
+const place = () => document.querySelectorAll("#results img").forEach((i) => { i.style.transform = `translate(${pan[0]}px,${pan[1]}px)`; });
+$("compare").onclick = guard(async () => {
+  const n = ++comparing; pan = [0, 0]; $("compare").disabled = true;
+  const todo = [{ id: "original", name: "Original" }, ...models.filter((m) => m.ready)];
+  const views = todo.map((m) => { const v = el("div", { className: "view", textContent: "wartet" }), c = el("span"); drag(v); return { m, v, c, f: el("figure", {}, v, el("figcaption", {}, m.name, c)) }; });
+  $("results").replaceChildren(...views.map((x) => x.f));
+  try {
+    for (const { m, v, c } of views) {
+      v.textContent = "rechnet …";
+      const r = await call("compare", { file: $("cfile").value, model: m.id, x: spot[0], y: spot[1], settings: settings() });
+      if (n !== comparing) return;
+      v.replaceChildren(el("img", { src: r.image, alt: m.name, draggable: false })); place();
+      if (m.id !== "original") c.textContent = `Stärke ${r.luma} %, ${String(r.seconds).replace(".", ",")} s`;
+    }
+  } finally { $("compare").disabled = !preview; }
+});
+
+// ---- models
+function downloads(d) {
+  let changed = false;
+  for (const m of models) {
+    const s = d[m.id] || {}, was = m.dl || {};
+    if (s.running !== was.running || s.progress !== was.progress || s.error !== was.error) { m.dl = s; changed = true; }
+    if (was.running && !s.running) guard(async () => { const i = await call("init"); i.models.forEach((x, k) => Object.assign(models[k], x)); drawModels(); })();
+  }
+  if (changed) drawModels();
+}
+function drawModels() {
+  $("models").replaceChildren(...models.map((m) => {
+    const d = m.dl || {};
+    const info = el("div", {}, el("strong", { textContent: m.name }), el("span", { className: "note", textContent: m.note }), el("a", { href: m.source, target: "_blank", rel: "noreferrer", textContent: "Projektseite" }));
+    if (d.error) info.append(el("span", { className: "note Fehler", textContent: d.error }));
+    const act = m.ready ? el("span", { className: "fertig", textContent: "geladen" }) : d.running ? el("progress", { max: 1, value: d.progress })
+      : el("button", { type: "button", textContent: `Laden (${m.mb} MB)`, onclick: guard(async () => { await call("download", { model: m.id }); await poll(); }) });
+    return el("div", { className: "model" }, info, act);
+  }));
+}
+
+// ---- folder browser
+let target = "folder", here = null;
+async function browse(path) {
+  const d = await call("browse", { path });
+  here = d; $("bpath").textContent = d.path || (init.windows ? "Dieser Computer" : "Eingebundene Ordner"); $("up").disabled = d.parent === null; $("bok").disabled = !d.path;
+  $("braws").textContent = d.path ? `${d.raws} RAW-Dateien hier` : "";
+  $("dirs").replaceChildren(...(d.dirs.length ? d.dirs.map((x) => el("li", {}, el("button", { type: "button", textContent: x.name, onclick: guard(() => browse(x.path)) }))) : [el("li", { className: "hint", textContent: "Keine Unterordner" })]));
+  $("dirs").scrollTop = 0;
+}
+document.querySelectorAll("[data-browse]").forEach((b) => b.onclick = guard(async () => {
+  target = b.dataset.browse; $("btitle").textContent = target === "folder" ? "RAW-Ordner wählen" : "Zielordner wählen";
+  try { await browse($(target).value.trim() || $("folder").value.trim()); } catch { await browse(""); }
+  $("browser").showModal();
+}));
+$("up").onclick = guard(() => browse(here.parent));
+$("bcancel").onclick = () => $("browser").close();
+$("bok").onclick = guard(async () => { $(target).value = here.path; $("browser").close(); await scan(); });
+
+$("settings").onsubmit = (e) => e.preventDefault();
+$("settings").oninput = paint;
+for (const id of ["folder", "out", "recursive"]) $(id).onchange = guard(scan);
+$("lens").onchange = $("hot_pixels").onchange = () => { preview = null; if (!$("view-compare").hidden) guard(loadPreview)(); };
+$("quit").onclick = guard(async () => {
+  if (running && !confirm("Der Stapel läuft noch. Trotzdem beenden?")) return;
+  await call("quit"); document.body.replaceChildren(el("p", { textContent: "KlarRaw ist beendet. Dieses Fenster kann geschlossen werden.", style: "padding:20px" })); clearInterval(timer);
+});
+
+let timer;
+guard(async () => {
+  init = await call("init"); models = init.models;
+  $("version").textContent = init.version; $("datadir").textContent = "Ablage: " + init.data; $("quit").hidden = !init.windows;
+  $("model").append(el("option", { value: "auto", textContent: "Automatisch" }), ...models.map((m) => el("option", { value: m.id, textContent: m.name })));
+  $("threads").append(el("option", { value: 0, textContent: `Alle (${init.cores})` }));
+  for (let i = 1; i < init.cores; i++) $("threads").append(el("option", { value: i, textContent: i }));
+  const s = { ...init.defaults, ...(init.saved.settings || {}) };
+  for (const [k, v] of Object.entries(s)) { const e = $(k); if (e) e.type === "checkbox" ? e.checked = v : e.value = v; }
+  if (!$("threads").value) $("threads").value = 0;
+  $("folder").value = init.saved.folder || ""; $("out").value = init.saved.out || ""; $("recursive").checked = !!init.saved.recursive; $("existing").value = init.saved.existing || "skip";
+  paint(); drawModels();
+  running = (await call("status")).batch.running;
+  timer = setInterval(() => poll().catch(fail), 1000);
+  if (!models.some((m) => m.ready)) tab("models");
+  if (!init.exiftool) fail(new Error("exiftool fehlt: Kameradaten werden nicht übernommen"));
+  await scan().catch(fail);
+})();

@@ -1,0 +1,156 @@
+"""Schaerfen: die Unschaerfe von Objektiv und Sensor im Bild messen und herausrechnen."""
+
+import numpy as np
+
+from . import native
+
+TILE = 128
+LUMA = np.array([0.25, 0.5, 0.25], np.float32)
+SIDE = 4  # difference samples to each side of an edge
+ROWS = 9  # averaged along the edge
+PEDESTAL = 0.002
+OVERSHOOT = 0.12  # beyond the 3x3 surroundings, as a share of their range
+# blur that stays after sharpening (sigma in pixels), how much of the sharpening is applied, and
+# how much of the denoiser's leavings returns where there is texture: they hold real detail too
+LEVELS = {
+    "off": None,
+    "soft": (0.4, 1.0, 0.15),
+    "standard": (0.2, 1.3, 0.25),  # closest to DxO PureRAW's standard, on an A1 picture at ISO 2500
+    "strong": (0.0, 1.7, 0.35),
+    "hard": (0.0, 2.3, 0.45),
+}
+# structure over noise at which sharpening starts and is full, by the noise a model leaves.
+# Fitted on pairs of ISO 12800/51200 and ISO 100 pictures: below, it takes the result away
+# from the sharpened ISO 100 picture; the two ISOs gave the same curve.
+GATE = {"gain": (0.05, 0.35), "greycard": (0.3, 2.0)}
+
+
+def _edges(lum, noise, shape, origin, flipped):
+    """Widths of clean, straight, nearly vertical edges -> (sigma, distance from the centre)."""
+    h, w = lum.shape
+    c = np.cumsum(np.pad(lum, ((1, 0), (0, 0))), 0, np.float64)
+    s = ((c[ROWS:] - c[:-ROWS]) / ROWS).astype(np.float32)
+    g = np.abs(s[:, 1:] - s[:, :-1])
+    mid = g[:, SIDE + 1 : -SIDE - 1]
+    level = s[:, SIDE + 1 : -SIDE - 2]
+    # a peak, well above the noise that averaging five rows leaves
+    peak = (mid > g[:, SIDE : -SIDE - 2]) & (mid >= g[:, SIDE + 2 : -SIDE]) & (mid > 0.06 * level)
+    peak &= mid**2 > 16 / ROWS * (noise[0] * level + noise[1])
+    y, x = np.nonzero(peak)
+    x = x + SIDE + 1
+    if len(y) == 0:
+        return np.zeros(0), np.zeros(0)
+    at = np.arange(-SIDE, SIDE + 1)
+    d = s[y[:, None], x[:, None] + at + 1] - s[y[:, None], x[:, None] + at]
+    step = d.sum(1)
+    size = np.abs(step) + 1e-9
+    top = s[y[:, None], x[:, None] + at].max(1)
+    sd = np.sqrt((noise[0] * top + noise[1]) / ROWS)
+    flat = np.abs(d[:, [0, 1, -2, -1]]).max(1) < np.maximum(0.04 * size, 2.5 * sd)
+    ok = flat & (size > 14 * sd) & (top < 0.85) & (np.abs(d).sum(1) < 1.12 * size + 5 * sd) & (size > 0.15 * top)
+    y, x, d, size, sd = y[ok], x[ok], d[ok], size[ok], sd[ok]
+    if len(y) == 0:
+        return np.zeros(0), np.zeros(0)
+
+    third = ROWS // 3
+
+    def place(row):
+        i, j = row[:, None], x[:, None] + at
+        e = (c[i + third, j + 1] - c[i, j + 1] - c[i + third, j] + c[i, j]) / third
+        return (e * at).sum(1) / np.where(np.abs(e.sum(1)) < 0.5 * size, np.nan, e.sum(1))
+
+    slope = np.abs(place(y + 2 * third) - place(y)) / (2 * third)
+    ok = slope < 0.08
+    d, size, y, x, sd = d[ok], size[ok], y[ok], x[ok], sd[ok]
+    # a Gaussian edge of width s has sum(d^2) = step^2 / (2 sqrt(pi) s)
+    power = np.maximum((d**2).sum(1) - 2 * SIDE * sd**2, 1e-12)
+    var = (size**2 / (2 * np.sqrt(np.pi) * power)) ** 2 - 1 / 12 - slope[ok] ** 2 * (ROWS**2 - 1) / 12
+    yy, xx = y + ROWS // 2 + origin[0], x + origin[1]
+    if flipped:
+        yy, xx = xx, yy
+    r = np.hypot(yy - shape[0] / 2, xx - shape[1] / 2) / np.hypot(shape[0] / 2, shape[1] / 2)
+    return np.sqrt(np.maximum(var, 0.04)), r
+
+
+def _luma(frame):
+    """Weights of the luma of white-balanced camera RGB, and its noise a * level + b."""
+    k = (frame.wb / frame.wb.max()).astype(np.float32) * LUMA
+    # each channel stands on a third to a half of the photosites, so interpolation evens some
+    return k, (float((frame.a * k * LUMA).sum() * 2), float((frame.b * k * k).sum() * 2))
+
+
+def measure(frame):
+    """The picture's own blur as sigma in pixels -> (centre, corner, edges found). The sharpest
+    tenth of the edges counts, the others are out of focus or soft by nature; where there are
+    few, a typical lens fills in. Corners often hold too little in focus to show how soft they
+    are, so they are taken to be somewhat softer than the centre in any case."""
+    img = frame.demosaic(True)
+    h, w = frame.shape
+    k, noise = _luma(frame)
+    sig, rad = [np.zeros(0)], [np.zeros(0)]
+    for y in range(0, h, 1024):
+        lum = np.maximum(img[y : y + 1024 + ROWS], 0) @ k
+        for v, flipped in ((lum, False), (np.ascontiguousarray(lum.T), True)):
+            if min(v.shape) > 40:
+                s, r = _edges(v, noise, (h, w), (0, y) if flipped else (y, 0), flipped)
+                sig.append(s), rad.append(r)
+    sig, rad = np.concatenate(sig), np.concatenate(rad)
+    # sigma = c + d * radius^2 through the zones, held by a typical lens
+    m, t, wt = [[1, 0], [0, 1]], [0.7, 0.15], [100, 40]
+    for lo, hi in ((0, 0.35), (0.35, 0.6), (0.6, 0.8), (0.8, 1.01)):
+        z = (rad >= lo) & (rad < hi)
+        if z.sum() >= 20:
+            m.append([1, float((rad[z] ** 2).mean())])
+            t.append(float(np.quantile(sig[z], 0.1)))
+            wt.append(min(int(z.sum()), 1000))
+    m, t, wt = np.array(m, float), np.array(t), np.sqrt(np.array(wt, float))
+    c, d = np.linalg.lstsq(m * wt[:, None], t * wt, rcond=None)[0]
+    c = float(np.clip(c, 0.5, 1.0))
+    return c, c + float(np.clip(d, 0.25, 0.5)), len(sig)
+
+
+def _areas(texture, lum, noise, share):
+    """How much noise to give back: only inside textured areas, not along a single edge, where
+    it would show as a fringe of specks, and not where the picture is darker than its noise."""
+    h, out, n = len(lum), np.empty_like(lum), 7
+    for y in range(0, h, 256):
+        a = max(y - 2 * n, 0)
+        t = native.least(native.least(texture[a : y + 256 + 2 * n], n, 0), n, 1)
+        t = native.smooth(t)[y - a :][:256]
+        v = lum[y : y + 256]
+        clear = np.clip((v / np.sqrt(noise[0] * v + noise[1]) - 1.5) / 2, 0, 1)
+        out[y : y + 256] = t * clear * np.float32(share)
+    return out
+
+
+def apply(frame, rgb, region, level, engine):
+    """Sharpen camera RGB of `region` in place: Richardson-Lucy deconvolution of the luma in
+    linear light, stronger towards the corners, held back where only noise is left.
+    -> how much of the taken noise to give back per pixel, or None."""
+    if not LEVELS[level]:
+        return None
+    rest, amount, detail = LEVELS[level]
+    if frame.blur is None:
+        frame.blur = measure(frame)
+    centre, corner, _ = frame.blur
+    y0, x0, h, w = region
+    fh, fw = frame.shape
+    ty, tx = np.arange(0, h, TILE) + TILE / 2 + y0, np.arange(0, w, TILE) + TILE / 2 + x0
+    r2 = ((ty[:, None] - fh / 2) ** 2 + (tx[None] - fw / 2) ** 2) / (fh**2 + fw**2) * 4
+    sigma = np.sqrt(np.maximum((centre + (corner - centre) * r2) ** 2 - rest**2, 0.01))
+    k, noise = _luma(frame)
+    lum = np.maximum(rgb @ k, 0) + np.float32(PEDESTAL)
+    sharp = native.deconvolve(lum, sigma, TILE, 12)
+    new, texture = native.sharpen_gate(lum, sharp, noise, *GATE[engine], amount, OVERSHOOT)
+    # not at clipped places: their neighbours' shape is not known, and next to them nothing gets
+    # darker than it is around, for a share of that huge step would draw a black line
+    for y in range(0, h, 256):
+        s, a = np.s_[y : y + 256], max(y - 16, 0)
+        near = native.near_white(rgb[a : y + 272])
+        if near is not None:
+            low = native.least(native.least(lum[a : y + 272], 1, 0), 1, 1)[y - a :][:256]
+            new[s] += near[y - a :][:256] * np.maximum(low - new[s], 0)
+        keep = np.clip((0.97 - rgb[s].max(2)) / 0.07, 0, 1)
+        f = np.clip(new[s] / lum[s], 0.25, 4)
+        rgb[s] *= (1 + keep * (f - 1))[..., None]
+    return _areas(texture, lum, noise, detail) if detail else None

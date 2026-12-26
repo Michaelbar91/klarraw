@@ -1,0 +1,26 @@
+# Fremde Bestandteile
+
+Modelle (nicht enthalten, werden von der Quelle geladen):
+
+- Okeinla 1.2, GPL-3.0, https://github.com/AyedaOk/okeinla
+- Greycard, GPL-3.0, https://github.com/jessolmstead/greycard (Aufbereitung der Eingaben danach nachgebaut)
+- RawNIND in der Fassung von darktable, GPL-3.0, https://github.com/trougnouf/rawnind_jddc und
+  https://github.com/darktable-org/darktable-ai
+
+Das Schärfen folgt der Idee des „Capture Sharpening“ von RawTherapee und darktable (Ingo Weyrich, GPL-3.0);
+der Code ist neu geschrieben. Die Bedeutung der Sony- und Fujifilm-Korrekturdaten stammt aus darktable
+(GPL-3.0), Vignettierung und Farbsäume wurden an Bildern neu abgestimmt.
+
+Im Windows-Paket:
+
+- Python 3.13, PSF License, https://www.python.org (python/LICENSE.txt)
+- NumPy, BSD-3-Clause; ONNX Runtime, MIT; rawpy, MIT; Pillow, MIT-CMU; protobuf, BSD-3-Clause;
+  certifi, MPL-2.0; flatbuffers, Apache-2.0; packaging, Apache-2.0 oder BSD-2-Clause
+  (Lizenztexte in python/Lib/site-packages/*.dist-info)
+- LibRaw (in rawpy), LGPL-2.1 oder CDDL-1.0, https://www.libraw.org
+- ExifTool von Phil Harvey, Artistic License oder GPL, https://exiftool.org (app/exiftool)
+- Microsoft Visual C++ Runtime (msvcp140.dll, msvcp140_1.dll, vcruntime140*.dll), weitergegeben
+  nach den Bedingungen von Microsoft für verteilbaren Code
+
+Im Docker-Image: dieselben Python-Pakete und ExifTool (/opt/exiftool), dazu Python und Debian 13 mit Perl
+aus den offiziellen Images python:3.13 (Lizenztexte in /usr/share/doc und den dist-info-Ordnern).

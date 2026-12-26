@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="token" content="%TOKEN%">
+<title>KlarRaw</title>
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<header>
+  <h1>KlarRaw</h1>
+  <nav role="tablist">
+    <button role="tab" id="tab-batch" aria-controls="view-batch" aria-selected="true">Stapel</button>
+    <button role="tab" id="tab-compare" aria-controls="view-compare" aria-selected="false">Vergleich</button>
+    <button role="tab" id="tab-models" aria-controls="view-models" aria-selected="false">Modelle</button>
+  </nav>
+  <span id="version"></span>
+  <button id="quit" class="quiet">Beenden</button>
+</header>
+<p id="error" role="alert" hidden></p>
+<div id="layout">
+  <form id="settings" autocomplete="off">
+    <fieldset>
+      <legend>Ordner</legend>
+      <label for="folder">RAW-Ordner</label>
+      <div class="row"><input id="folder" spellcheck="false" placeholder="Pfad einfügen oder wählen"><button type="button" data-browse="folder">Wählen</button></div>
+      <label class="check"><input type="checkbox" id="recursive"> Unterordner einschließen</label>
+      <label for="out">Zielordner</label>
+      <div class="row"><input id="out" spellcheck="false" placeholder="Unterordner KlarRaw"><button type="button" data-browse="out">Wählen</button></div>
+      <label for="existing">Wenn es das Ergebnis schon gibt</label>
+      <select id="existing"><option value="skip">Überspringen</option><option value="number">Zusätzlich speichern</option><option value="replace">Ersetzen</option></select>
+    </fieldset>
+    <fieldset>
+      <legend>Entrauschen</legend>
+      <label for="model">Modell</label>
+      <select id="model"></select>
+      <p class="hint" id="model-note"></p>
+      <label class="check"><input type="checkbox" id="auto_strength"> Stärke nach ISO</label>
+      <div id="luma-row"><label for="luma">Helligkeitsrauschen <output id="luma-out"></output></label><input type="range" id="luma" min="0" max="100" step="5"></div>
+      <label for="chroma">Farbrauschen <output id="chroma-out"></output></label><input type="range" id="chroma" min="0" max="100" step="5">
+      <label for="sharpen">Schärfen</label>
+      <select id="sharpen"><option value="off">Aus</option><option value="soft">Weich</option><option value="standard">Standard</option><option value="strong">Stark</option><option value="hard">Sehr stark</option></select>
+      <p class="hint">Misst die Unschärfe des Objektivs im Bild und rechnet sie heraus, zum Rand hin stärker.</p>
+      <label class="check"><input type="checkbox" id="lens"> Objektivfehler korrigieren</label>
+      <p class="hint">Verzeichnung, dunkle Ecken und Farbsäume, mit den Daten, die Sony- und Fujifilm-Kameras ins RAW schreiben.</p>
+      <label class="check"><input type="checkbox" id="hot_pixels"> Hotpixel entfernen</label>
+    </fieldset>
+    <fieldset>
+      <legend>Ausgabe</legend>
+      <p class="hint">Lineares DNG für Lightroom, Capture One, darktable</p>
+      <label class="check"><input type="checkbox" id="jpeg"> Zusätzlich JPEG</label>
+      <label for="threads">CPU-Kerne</label>
+      <select id="threads"></select>
+    </fieldset>
+  </form>
+  <main>
+    <section id="view-batch" role="tabpanel" aria-labelledby="tab-batch">
+      <div id="bar">
+        <div id="summary">Noch kein Ordner gewählt</div>
+        <button id="go" class="primary" disabled>Go</button>
+        <button id="stop" hidden>Abbrechen</button>
+        <button id="show" hidden>Ergebnis öffnen</button>
+      </div>
+      <progress id="total" max="1" value="0" hidden></progress>
+      <div id="list"></div>
+    </section>
+    <section id="view-compare" role="tabpanel" aria-labelledby="tab-compare" hidden>
+      <div class="row pick"><label for="cfile">Bild</label><select id="cfile"></select><button type="button" id="compare" class="primary" disabled>Vergleichen</button></div>
+      <p class="hint" id="cinfo">Zuerst links einen RAW-Ordner wählen.</p>
+      <div id="stage" hidden><img id="preview" alt="Vorschau"><div id="frame"></div></div>
+      <div id="results"></div>
+    </section>
+    <section id="view-models" role="tabpanel" aria-labelledby="tab-models" hidden>
+      <p class="hint">Die Modelle werden einmalig von ihren Projekten geladen und danach nur noch lokal benutzt. Bilder verlassen diesen Rechner nicht.</p>
+      <div id="models"></div>
+      <p class="hint" id="datadir"></p>
+    </section>
+  </main>
+</div>
+<dialog id="browser">
+  <h2 id="btitle">Ordner wählen</h2>
+  <div class="row"><button type="button" id="up">Nach oben</button><span id="bpath"></span></div>
+  <ul id="dirs"></ul>
+  <div class="row end"><span id="braws" class="hint"></span><button type="button" id="bcancel">Abbrechen</button><button type="button" id="bok" class="primary">Diesen Ordner nehmen</button></div>
+</dialog>
+<script src="/app.js"></script>
+</body>
+</html>

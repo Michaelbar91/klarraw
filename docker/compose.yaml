@@ -1,0 +1,13 @@
+# docker compose up -d   (ohne Unraid; Pfade links anpassen)
+services:
+  klarraw:
+    image: ghcr.io/michaelbar91/klarraw:latest
+    container_name: klarraw
+    ports: ["8750:8750"]
+    environment: {PUID: 1000, PGID: 1000}
+    volumes:
+      - ./bilder:/bilder
+      - ./daten:/daten
+      # - ./ausgabe:/ausgabe
+    cpu_shares: 256
+    restart: unless-stopped

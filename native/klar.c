@@ -1,0 +1,508 @@
+/* KlarRaw native helpers. GPL-3.0-or-later.
+ * - klar_block_stats: per-block mean and noise residual (after greycard's estimate_noise)
+ * - klar_hot_pixels:  isolated hot photosites, any CFA with a period of up to 6
+ * - klar_ljpeg:       lossless JPEG (SOF3, predictor 1, 3 components, 16 bit) for DNG tiles
+ */
+#include <stddef.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+
+#ifdef _WIN32
+#define API __declspec(dllexport)
+#else
+#define API __attribute__((visibility("default")))
+#endif
+
+#define PERIOD 6
+#define MAXTAPS 24
+
+/* taps: for each of the 36 phases up to MAXTAPS (dy, dx) and weights, scale per phase.
+ * Block rows [by0, by1). Outputs indexed [by][bx][c]. */
+API void klar_block_stats(const float *x, int h, int w, const uint8_t *cfa,
+                          const int32_t *ntaps, const int32_t *tdy, const int32_t *tdx,
+                          const float *tw, const float *tscale, int block, float clip,
+                          int nbx, int by0, int by1,
+                          float *mean, float *var, int32_t *count, uint8_t *clipped)
+{
+    (void)h;
+    for (int by = by0; by < by1; by++)
+        for (int bx = 0; bx < nbx; bx++) {
+            double sm[3] = {0}, sv[3] = {0};
+            int n[3] = {0}, cl = 0;
+            int oy = 2 + by * block, ox = 2 + bx * block;
+            for (int yy = oy; yy < oy + block; yy++) {
+                const float *row = x + (size_t)yy * w;
+                for (int xx = ox; xx < ox + block; xx++) {
+                    int ph = (yy % PERIOD) * PERIOD + xx % PERIOD, c = cfa[ph];
+                    float v = row[xx], m = 0;
+                    if (v >= clip) cl = 1;
+                    for (int t = 0; t < ntaps[ph]; t++)
+                        m += tw[ph * MAXTAPS + t] *
+                             x[(size_t)(yy + tdy[ph * MAXTAPS + t]) * w + xx + tdx[ph * MAXTAPS + t]];
+                    float r = v - m;
+                    sm[c] += v; sv[c] += (double)(r * r) * tscale[ph]; n[c]++;
+                }
+            }
+            size_t o = ((size_t)by * nbx + bx);
+            clipped[o] = (uint8_t)cl;
+            for (int c = 0; c < 3; c++) {
+                count[o * 3 + c] = n[c];
+                mean[o * 3 + c] = n[c] ? (float)(sm[c] / n[c]) : 0;
+                var[o * 3 + c] = n[c] ? (float)(sv[c] / n[c]) : 0;
+            }
+        }
+}
+
+static int cmpf(const void *a, const void *b)
+{
+    float d = *(const float *)a - *(const float *)b;
+    return d < 0 ? -1 : d > 0;
+}
+
+/* Excess of a photosite over the mean of its same-colour neighbours. */
+static float excess(const float *x, int h, int w, int yy, int xx, const int32_t *ntaps,
+                    const int32_t *tdy, const int32_t *tdx)
+{
+    int ph = (yy % PERIOD) * PERIOD + xx % PERIOD, n = 0;
+    float s = 0;
+    for (int t = 0; t < ntaps[ph]; t++) {
+        int y2 = yy + tdy[ph * MAXTAPS + t], x2 = xx + tdx[ph * MAXTAPS + t];
+        if (y2 < 0 || x2 < 0 || y2 >= h || x2 >= w) continue;
+        s += x[(size_t)y2 * w + x2]; n++;
+    }
+    return n ? x[(size_t)yy * w + xx] - s / n : 0;
+}
+
+/* A photosite is hot when it stands k sigma above every same-colour neighbour while the
+ * photosites touching it (other colours) show next to nothing: a star or a specular point
+ * lights those up as well. Writes positions and replacement values; returns the number. */
+API int klar_hot_pixels(const float *x, int h, int w, const uint8_t *cfa,
+                        const int32_t *ntaps, const int32_t *tdy, const int32_t *tdx,
+                        const float *a, const float *b, float k, float touch,
+                        int y0, int y1, int64_t *pos, float *val, int cap)
+{
+    int found = 0;
+    for (int yy = y0; yy < y1; yy++)
+        for (int xx = 0; xx < w; xx++) {
+            size_t i = (size_t)yy * w + xx;
+            int ph = (yy % PERIOD) * PERIOD + xx % PERIOD, c = cfa[ph], n = 0;
+            float v = x[i], nb[MAXTAPS], mx = -1e9f, s = 0;
+            for (int t = 0; t < ntaps[ph]; t++) {
+                int y2 = yy + tdy[ph * MAXTAPS + t], x2 = xx + tdx[ph * MAXTAPS + t];
+                if (y2 < 0 || x2 < 0 || y2 >= h || x2 >= w) continue;
+                float q = x[(size_t)y2 * w + x2];
+                if (q >= v) { n = -1; break; }
+                nb[n++] = q; s += q; if (q > mx) mx = q;
+            }
+            if (n < 3) continue;
+            float lvl = s / n; if (lvl < 0) lvl = 0;
+            float sig = sqrtf(a[c] * lvl + b[c]);
+            if (v - mx <= k * sig || v - mx < 0.004f) continue;
+            float e = v - s / n, lim = touch * e + 3 * sig; int ok = 1;
+            static const int oy[4] = {-1, 1, 0, 0}, ox[4] = {0, 0, -1, 1};
+            for (int t = 0; t < 4 && ok; t++) {
+                int y2 = yy + oy[t], x2 = xx + ox[t];
+                if (y2 < 0 || x2 < 0 || y2 >= h || x2 >= w) continue;
+                /* a touching site of the same colour (X-Trans green) counts as well */
+                if (excess(x, h, w, y2, x2, ntaps, tdy, tdx) > lim) ok = 0;
+            }
+            if (!ok) continue;
+            if (found < cap) {
+                qsort(nb, n, sizeof(float), cmpf);
+                pos[found] = (int64_t)i;
+                val[found] = n & 1 ? nb[n / 2] : 0.5f * (nb[n / 2 - 1] + nb[n / 2]);
+            }
+            found++;
+        }
+    return found;
+}
+
+/* ---- lossless JPEG ---------------------------------------------------- */
+
+typedef struct { uint8_t *p, *end; uint64_t acc; int n; int over; } Bits;
+
+static inline void put(Bits *b, uint32_t code, int len)
+{
+    b->acc = (b->acc << len) | code; b->n += len;
+    while (b->n >= 8) {
+        uint8_t v = (uint8_t)(b->acc >> (b->n - 8));
+        b->n -= 8;
+        if (b->p + 2 > b->end) { b->over = 1; return; }
+        *b->p++ = v;
+        if (v == 0xFF) *b->p++ = 0;
+    }
+}
+
+static inline int category(int d)
+{
+    unsigned u = d < 0 ? (unsigned)-d : (unsigned)d;
+    int s = 0;
+    while (u) { s++; u >>= 1; }
+    return s;
+}
+
+/* JPEG Huffman lengths (Annex K.2) for the 17 categories, no all-ones code. */
+static void huff(const uint32_t *freq_in, uint8_t bits[17], uint8_t vals[17], int *nv)
+{
+    int freq[18], codesize[18] = {0}, others[18], count[33] = {0};
+    for (int i = 0; i < 17; i++) { freq[i] = (int)freq_in[i]; others[i] = -1; }
+    freq[17] = 1; others[17] = -1;
+    for (;;) {
+        int c1 = -1, c2 = -1;
+        for (int i = 0; i < 18; i++) if (freq[i] && (c1 < 0 || freq[i] <= freq[c1])) c1 = i;
+        for (int i = 0; i < 18; i++) if (i != c1 && freq[i] && (c2 < 0 || freq[i] <= freq[c2])) c2 = i;
+        if (c2 < 0) break;
+        freq[c1] += freq[c2]; freq[c2] = 0;
+        codesize[c1]++;
+        while (others[c1] >= 0) { c1 = others[c1]; codesize[c1]++; }
+        others[c1] = c2; codesize[c2]++;
+        while (others[c2] >= 0) { c2 = others[c2]; codesize[c2]++; }
+    }
+    for (int i = 0; i < 18; i++) if (codesize[i]) count[codesize[i]]++;
+    for (int i = 32; i > 16; i--)
+        while (count[i] > 0) {
+            int j = i - 2; while (count[j] == 0) j--;
+            count[i] -= 2; count[i - 1]++; count[j + 1] += 2; count[j]--;
+        }
+    int i = 16; while (count[i] == 0) i--;
+    count[i]--;
+    bits[0] = 0;
+    for (int l = 1; l <= 16; l++) bits[l] = (uint8_t)count[l];
+    int k = 0;
+    for (int l = 1; l <= 32; l++)
+        for (int j = 0; j < 17; j++) if (codesize[j] == l) vals[k++] = (uint8_t)j;
+    *nv = k;
+}
+
+/* src: interleaved RGB, tile tw x th read from an image of iw x ih at (x0, y0); samples past
+ * the image repeat its last column and row. Returns the bytes written, or -1. */
+API int64_t klar_ljpeg(const uint16_t *src, int iw, int ih, int x0, int y0, int tw, int th,
+                       uint8_t *out, int64_t cap)
+{
+    size_t row_n = (size_t)tw * 3;
+    uint16_t *buf = malloc(row_n * th * sizeof(uint16_t));
+    if (!buf) return -1;
+    for (int y = 0; y < th; y++) {
+        int sy = y0 + y < ih ? y0 + y : ih - 1;
+        const uint16_t *s = src + ((size_t)sy * iw) * 3;
+        int have = iw - x0 < tw ? iw - x0 : tw;
+        memcpy(buf + y * row_n, s + (size_t)x0 * 3, (size_t)have * 6);
+        for (int x = have; x < tw; x++)
+            memcpy(buf + y * row_n + (size_t)x * 3, s + (size_t)(iw - 1) * 3, 6);
+    }
+    uint32_t freq[17] = {0};
+    for (int pass = 0; pass < 2; pass++) {
+        uint32_t code[17] = {0}; uint8_t size[17] = {0};
+        Bits b = {0};
+        if (pass) {
+            uint8_t bits[17], vals[17]; int nv;
+            huff(freq, bits, vals, &nv);
+            int k = 0; uint32_t c = 0;
+            for (int l = 1; l <= 16; l++) { for (int j = 0; j < bits[l]; j++) { code[vals[k]] = c++; size[vals[k]] = (uint8_t)l; k++; } c <<= 1; }
+            if (cap < 128) { free(buf); return -1; }
+            uint8_t *p = out;
+            #define B(v) (*p++ = (uint8_t)(v))
+            #define W(v) (B((v) >> 8), B(v))
+            W(0xFFD8);
+            W(0xFFC4); W(2 + 17 + nv); B(0);
+            for (int l = 1; l <= 16; l++) B(bits[l]);
+            for (int j = 0; j < nv; j++) B(vals[j]);
+            W(0xFFC3); W(8 + 9); B(16); W(th); W(tw); B(3);
+            for (int c2 = 0; c2 < 3; c2++) { B(c2); B(0x11); B(0); }
+            W(0xFFDA); W(6 + 6); B(3);
+            for (int c2 = 0; c2 < 3; c2++) { B(c2); B(0); }
+            B(1); B(0); B(0);
+            b.p = p; b.end = out + cap - 8;
+        }
+        for (int y = 0; y < th; y++) {
+            const uint16_t *r = buf + y * row_n;
+            for (size_t i = 0; i < row_n; i++) {
+                int pred = i >= 3 ? r[i - 3] : y ? r[(ptrdiff_t)i - (ptrdiff_t)row_n] : 32768;
+                int d = (int16_t)(uint16_t)(r[i] - pred);   /* modulo 65536 */
+                int s = category(d);
+                if (!pass) { freq[s]++; continue; }
+                put(&b, code[s], size[s]);
+                if (s && s < 16) put(&b, (uint32_t)(d < 0 ? d - 1 : d) & ((1u << s) - 1), s);
+                if (b.over) { free(buf); return -1; }
+            }
+        }
+        if (pass) {
+            if (b.n) put(&b, (1u << (8 - b.n)) - 1, 8 - b.n);
+            if (b.over) { free(buf); return -1; }
+            *b.p++ = 0xFF; *b.p++ = 0xD9;
+            free(buf);
+            return b.p - out;
+        }
+    }
+    free(buf);
+    return -1;
+}
+
+/* ---- sharpening ---------------------------------------------------------- */
+
+#define TAPS 5 /* centre and four to each side */
+
+static void gauss(float s, float *k) {
+    float sum = 0;
+    for (int i = 0; i < TAPS; i++) {
+        k[i] = s > 0.05f ? expf(-0.5f * i * i / (s * s)) : (i == 0);
+        sum += i ? 2 * k[i] : k[i];
+    }
+    for (int i = 0; i < TAPS; i++) k[i] /= sum;
+}
+
+/* n x n patch, mirrored by repeating the edge; t is scratch of the same size */
+static void blur(const float *in, float *out, float *t, int n, const float *k) {
+    for (int y = 0; y < n; y++) {
+        const float *a = in + (size_t)y * n;
+        float *b = t + (size_t)y * n;
+        for (int x = 0; x < n; x++) {
+            if (x >= TAPS - 1 && x < n - TAPS + 1) continue;
+            float v = k[0] * a[x];
+            for (int i = 1; i < TAPS; i++)
+                v += k[i] * (a[x - i < 0 ? 0 : x - i] + a[x + i >= n ? n - 1 : x + i]);
+            b[x] = v;
+        }
+        for (int x = TAPS - 1; x < n - TAPS + 1; x++)
+            b[x] = k[0] * a[x] + k[1] * (a[x - 1] + a[x + 1]) + k[2] * (a[x - 2] + a[x + 2]) +
+                   k[3] * (a[x - 3] + a[x + 3]) + k[4] * (a[x - 4] + a[x + 4]);
+    }
+    for (int y = 0; y < n; y++) {
+        const float *r[2 * TAPS - 1];
+        for (int i = -TAPS + 1; i < TAPS; i++) {
+            int q = y + i < 0 ? 0 : y + i >= n ? n - 1 : y + i;
+            r[i + TAPS - 1] = t + (size_t)q * n;
+        }
+        float *b = out + (size_t)y * n;
+        for (int x = 0; x < n; x++)
+            b[x] = k[0] * r[4][x] + k[1] * (r[3][x] + r[5][x]) + k[2] * (r[2][x] + r[6][x]) +
+                   k[3] * (r[1][x] + r[7][x]) + k[4] * (r[0][x] + r[8][x]);
+    }
+}
+
+/* Richardson-Lucy deconvolution of a positive picture, tile rows [r0, r1); every tile has
+ * its own blur radius (sigma, tiles row by row). Returns -1 without memory. */
+API int klar_deconvolve(const float *in, float *out, int h, int w, int tile, const float *sigma,
+                        int iterations, int r0, int r1) {
+    const int pad = 16, n = tile + 2 * pad, nx = (w + tile - 1) / tile;
+    const size_t size = (size_t)n * n;
+    float *m = malloc(5 * size * sizeof(float));
+    if (!m) return -1;
+    float *o = m, *e = m + size, *b = e + size, *c = b + size, *t = c + size;
+    for (int ty = r0; ty < r1; ty++)
+        for (int tx = 0; tx < nx; tx++) {
+            const int oy = ty * tile, ox = tx * tile;
+            float k[TAPS];
+            gauss(sigma[ty * nx + tx], k);
+            for (int y = 0; y < n; y++) {
+                int q = oy + y - pad;
+                q = q < 0 ? 0 : q >= h ? h - 1 : q;
+                const float *a = in + (size_t)q * w;
+                for (int x = 0; x < n; x++) {
+                    int p = ox + x - pad;
+                    o[(size_t)y * n + x] = a[p < 0 ? 0 : p >= w ? w - 1 : p];
+                }
+            }
+            memcpy(e, o, size * sizeof(float));
+            for (int i = 0; i < iterations; i++) {
+                blur(e, b, t, n, k);
+                for (size_t j = 0; j < size; j++) b[j] = o[j] / (b[j] > 1e-9f ? b[j] : 1e-9f);
+                blur(b, c, t, n, k);
+                for (size_t j = 0; j < size; j++) e[j] *= c[j];
+            }
+            for (int y = 0; y < tile && oy + y < h; y++) {
+                int len = w - ox < tile ? w - ox : tile;
+                memcpy(out + (size_t)(oy + y) * w + ox, e + (size_t)(y + pad) * n + pad, len * sizeof(float));
+            }
+        }
+    free(m);
+    return 0;
+}
+
+/* Rows [r0, r1): how much structure (standard deviation of the detail in 7x7) stands above
+ * the picture's noise a * level + b decides how much of the sharpening is taken (weight, 0 to 1); the result
+ * keeps within the 3x3 surroundings widened by `over` of their range (no halos). */
+API int klar_gate(const float *lum, const float *sharp, float *out, float *weight, int h, int w, float a, float b,
+                  float lo, float hi, float amount, float over, int r0, int r1) {
+    const int R = 5; /* 2 for the mean, 3 for the variance */
+    const int rows = r1 - r0 + 2 * R, pw = w + 2 * R;
+    float *m = calloc((size_t)rows * pw * 2 + pw, sizeof(float));
+    double *acc = malloc(sizeof(double) * pw);
+    if (!m || !acc) {
+        free(m), free(acc);
+        return -1;
+    }
+    float *p = m, *d = m + (size_t)rows * pw, *lv = d + (size_t)rows * pw;
+    for (int y = 0; y < rows; y++) {
+        int q = r0 + y - R;
+        q = q < 0 ? 0 : q >= h ? h - 1 : q;
+        const float *s = lum + (size_t)q * w;
+        float *t = p + (size_t)y * pw;
+        memcpy(t + R, s, w * sizeof(float));
+        for (int x = 0; x < R; x++) t[x] = s[0], t[w + R + x] = s[w - 1];
+    }
+    /* squared detail: the pixel less its 5x5 mean */
+    for (int y = 2; y < rows - 2; y++) {
+        for (int x = 0; x < pw; x++) {
+            float v = 0;
+            for (int j = -2; j <= 2; j++) v += p[(size_t)(y + j) * pw + x];
+            lv[x] = v;
+        }
+        for (int x = 2; x < pw - 2; x++) {
+            float v = p[(size_t)y * pw + x] - (lv[x - 2] + lv[x - 1] + lv[x] + lv[x + 1] + lv[x + 2]) / 25;
+            d[(size_t)y * pw + x] = v * v;
+        }
+    }
+    for (int y = r0; y < r1; y++) {
+        const int c = y - r0 + R;
+        for (int x = 0; x < pw; x++) {
+            float v = 0;
+            for (int j = -3; j <= 3; j++) v += d[(size_t)(c + j) * pw + x];
+            acc[x] = v;
+        }
+        const float *u = p + (size_t)(c - 1) * pw + R, *s = p + (size_t)c * pw + R, *l = p + (size_t)(c + 1) * pw + R;
+        for (int x = 0; x < w; x++) {
+            double v = 0;
+            for (int j = -3; j <= 3; j++) v += acc[x + R + j];
+            float level = s[x] > 0 ? s[x] : 0;
+            float t = (sqrtf((float)v / 49 / (a * level + b)) - lo) / (hi - lo);
+            t = t < 0 ? 0 : t > 1 ? 1 : t;
+            t = t * t * (3 - 2 * t);
+            weight[(size_t)y * w + x] = t;
+            t *= amount;
+            float mn = s[x], mx = s[x];
+            for (int j = -1; j <= 1; j++) {
+                mn = fminf(mn, fminf(u[x + j], fminf(s[x + j], l[x + j])));
+                mx = fmaxf(mx, fmaxf(u[x + j], fmaxf(s[x + j], l[x + j])));
+            }
+            float g = s[x] + t * (sharp[(size_t)y * w + x] - s[x]), o = over * (mx - mn);
+            g = g < mn - o ? mn - o : g > mx + o ? mx + o : g;
+            out[(size_t)y * w + x] = g;
+        }
+    }
+    free(m), free(acc);
+    return 0;
+}
+
+API int klar_smooth(const float *in, float *out, int h, int w, float sigma) {
+    float k[TAPS], *t = malloc((size_t)h * w * sizeof(float));
+    if (!t) return -1;
+    gauss(sigma, k);
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++) {
+            const float *a = in + (size_t)y * w;
+            float v = k[0] * a[x];
+            for (int i = 1; i < TAPS; i++) v += k[i] * (a[x < i ? 0 : x - i] + a[x + i >= w ? w - 1 : x + i]);
+            t[(size_t)y * w + x] = v;
+        }
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++) {
+            float v = k[0] * t[(size_t)y * w + x];
+            for (int i = 1; i < TAPS; i++)
+                v += k[i] * (t[(size_t)(y < i ? 0 : y - i) * w + x] + t[(size_t)(y + i >= h ? h - 1 : y + i) * w + x]);
+            out[(size_t)y * w + x] = v;
+        }
+    free(t);
+    return 0;
+}
+
+/* ---- lens correction ----------------------------------------------------- */
+
+#define LUT 512 /* steps of the radius, 0 centre to 1 corner; tables hold LUT + 1 values */
+
+static void lanczos(float t, float *k) {
+    float sum = 0;
+    for (int i = 0; i < 6; i++) {
+        float x = 3.14159265f * (t + 2 - i);
+        k[i] = fabsf(x) < 1e-4f ? 1 : 3 * sinf(x) * sinf(x / 3) / (x * x);
+        sum += k[i];
+    }
+    for (int i = 0; i < 6; i++) k[i] /= sum;
+}
+
+static float bilinear(const float *in, int h, int w, float y, float x, int c) {
+    y = y < 0 ? 0 : y > h - 1.001f ? h - 1.001f : y;
+    x = x < 0 ? 0 : x > w - 1.001f ? w - 1.001f : x;
+    const int j = (int)y, i = (int)x;
+    const float fy = y - j, fx = x - i, *a = in + ((size_t)j * w + i) * 3 + c, *b = a + (size_t)w * 3;
+    return (1 - fy) * (a[0] + fx * (a[3] - a[0])) + fy * (b[0] + fx * (b[3] - b[0]));
+}
+
+/* Corrects RGB: point (y, x) of the h x w cut-out at (oy, ox) of an fh x fw picture comes from
+ * its radius times warp[1][radius]. `in` is ih x iw and starts at (iy, ix) of that picture.
+ * Red and blue lie elsewhere, at warp[0] and warp[2], but only their coarse part `soft`: fine
+ * detail follows green since the demosaic. `gain` brightens by radius; bright values bend so
+ * that white stays white, and below the level `dark` it fades. Where `near` (0 to 1, may be null)
+ * says that clipped places are close, their true colour is unknown: there red and blue, weighted
+ * by wr and wb, may only move towards grey, half the way (the light itself may be coloured). */
+API int klar_lens(const float *in, const float *soft, int ih, int iw, int iy, int ix, float *out, int h,
+                  int w, int oy, int ox, int fh, int fw, const float *warp, const float *gain, float dark,
+                  const float *near, float wr, float wb) {
+    const float cy = (fh - 1) * 0.5f, cx = (fw - 1) * 0.5f, R = hypotf(fh * 0.5f, fw * 0.5f), knee = 0.7f;
+    enum { FINE = 1024 };
+    float (*K)[6] = malloc(sizeof(float[6]) * (FINE + 1));
+    if (!K) return -1;
+    for (int i = 0; i <= FINE; i++) lanczos((float)i / FINE, K[i]);
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++) {
+            const float dy = oy + y - cy, dx = ox + x - cx;
+            float r = sqrtf(dy * dy + dx * dx) / R * LUT;
+            if (r > LUT - 0.001f) r = LUT - 0.001f;
+            const int q = (int)r;
+            const float f = r - q;
+            float s[3], *o = out + ((size_t)y * w + x) * 3;
+            for (int c = 0; c < 3; c++) {
+                const float *t = warp + c * (LUT + 1);
+                s[c] = t[q] + f * (t[q + 1] - t[q]);
+            }
+            float sy = cy + dy * s[1] - iy, sx = cx + dx * s[1] - ix;
+            sy = sy < 0 ? 0 : sy > ih - 1 ? ih - 1 : sy;
+            sx = sx < 0 ? 0 : sx > iw - 1 ? iw - 1 : sx;
+            const int py = (int)sy, px = (int)sx;
+            const float *ky = K[(int)((sy - py) * FINE + 0.5f)], *kx = K[(int)((sx - px) * FINE + 0.5f)];
+            float v[3] = {0, 0, 0}, lo[3] = {1e9f, 1e9f, 1e9f}, hi[3] = {-1e9f, -1e9f, -1e9f};
+            for (int j = 0; j < 6; j++) {
+                const int a = py + j - 2;
+                const float *row = in + (size_t)(a < 0 ? 0 : a >= ih ? ih - 1 : a) * iw * 3;
+                for (int i = 0; i < 6; i++) {
+                    const int b = px + i - 2;
+                    const float *g = row + 3 * (b < 0 ? 0 : b >= iw ? iw - 1 : b), k = ky[j] * kx[i];
+                    for (int c = 0; c < 3; c++) v[c] += k * g[c];
+                    if (i > 0 && i < 5 && j > 0 && j < 5)
+                        for (int c = 0; c < 3; c++) {
+                            lo[c] = g[c] < lo[c] ? g[c] : lo[c];
+                            hi[c] = g[c] > hi[c] ? g[c] : hi[c];
+                        }
+                }
+            }
+            for (int c = 0; c < 3; c++) o[c] = v[c] < lo[c] ? lo[c] : v[c] > hi[c] ? hi[c] : v[c];
+            const float white = near ? near[(size_t)(sy + 0.5f) * iw + (size_t)(sx + 0.5f)] : 0;
+            for (int c = 0; c < 3; c += 2)
+                if (soft && fabsf(s[c] - s[1]) * r * R > 0.05f * LUT) {
+                    float d = bilinear(soft, ih, iw, cy + dy * s[c] - iy, cx + dx * s[c] - ix, c) -
+                              bilinear(soft, ih, iw, sy, sx, c);
+                    if (white > 0) {
+                        const float grey = 0.5f * (o[1] / (c ? wb : wr) - o[c]);
+                        const float m = grey * d <= 0 ? 0 : fabsf(d) < fabsf(grey) ? d : grey;
+                        d += white * (m - d);
+                    }
+                    o[c] += d;
+                }
+            const float top = fmaxf(fmaxf(o[0], o[1]), fmaxf(o[2], 0));
+            float g = gain[q] + f * (gain[q + 1] - gain[q]);
+            /* black is never quite black: do not lift the last trace of it */
+            if (dark > 0 && soft) {
+                const float l = bilinear(soft, ih, iw, sy, sx, 1) / dark;
+                g = 1 + (g - 1) * (l <= 0 ? 0 : l >= 1 ? 1 : l * l * (3 - 2 * l));
+            }
+            if (g > 1 && top * g > knee) {
+                const float t0 = knee / g, u = fminf((top - t0) / (1 - t0), 1), e = g * (1 - t0) / (1 - knee);
+                g = top >= 1 ? 1 : (knee + (1 - knee) * e * u / (1 + (e - 1) * u)) / top;
+            }
+            for (int c = 0; c < 3; c++) o[c] *= g;
+        }
+    free(K);
+    return 0;
+}

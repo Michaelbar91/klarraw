@@ -1,0 +1,526 @@
+"""Lokaler Webserver: Oberflaeche, Ordnerwahl, Stapel, Vergleich. Nur Standardbibliothek."""
+
+import ipaddress
+import json
+import os
+import re
+import secrets
+import string
+import sys
+import threading
+import time
+import traceback
+from collections import OrderedDict
+from dataclasses import asdict
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from . import __version__, dng, engines, models, native, pipeline, rawio, render
+
+WEB = Path(__file__).with_name("web")
+COMPARE = 832  # side of the compared crop
+
+
+class Refused(Exception):
+    pass
+
+
+def roots():
+    """Folders the interface may browse: KLARRAW_ROOTS (a path list, for a server or a
+    container), else the whole computer."""
+    given = [Path(p).resolve() for p in os.environ.get("KLARRAW_ROOTS", "").split(os.pathsep) if p]
+    if given:
+        there = [p for p in given if p.is_dir()]
+        if not there:
+            raise Refused("Es ist kein Bilderordner eingebunden: " + ", ".join(map(str, given)))
+        return there
+    if sys.platform == "win32":
+        return [Path(f"{d}:\\") for d in string.ascii_uppercase if os.path.exists(f"{d}:\\")]
+    return [Path("/")]
+
+
+def allowed(path):
+    p = Path(path).expanduser()
+    if not p.is_absolute():
+        raise Refused("Bitte einen vollständigen Pfad angeben")
+    p = p.resolve()
+    if os.environ.get("KLARRAW_ROOTS") and not any(p == r or r in p.parents for r in roots()):
+        raise Refused("Dieser Ordner ist nicht freigegeben")
+    return p
+
+
+def is_raw(p):
+    return p.suffix.lower() in rawio.EXTENSIONS and not p.name.startswith(".")
+
+
+def raws_in(folder, recursive=False, skip=None):
+    out = []
+    for base, dirs, files in os.walk(folder):
+        dirs[:] = sorted(
+            d for d in dirs if not d.startswith((".", "$", "@")) and Path(base, d) != skip
+        )
+        out += [Path(base, n) for n in sorted(files, key=str.lower) if is_raw(Path(n))]
+        if not recursive:
+            break
+    # our own results are DNGs too
+    return [p for p in out if not re.search(r"-KlarRaw(-\d+)?\.dng$", p.name, re.I)]
+
+
+def known_host(name):
+    """In the home network: an address, or a name nobody can register in the public DNS. Other
+    names belong in KLARRAW_HOSTS, else any web page could point its own name at this server."""
+    more = [h.strip().lower() for h in os.environ.get("KLARRAW_HOSTS", "").split(",")]
+    if "." not in name or name in more:
+        return True
+    try:
+        ipaddress.ip_address(name)
+        return True
+    except ValueError:
+        return name.endswith((".local", ".lan", ".home", ".internal", ".home.arpa", ".fritz.box"))
+
+
+def awake(on):
+    """Keep Windows from going to sleep in the middle of a batch (this thread's request)."""
+    if sys.platform == "win32":
+        import ctypes
+
+        ctypes.windll.kernel32.SetThreadExecutionState(0x80000001 if on else 0x80000000)
+
+
+class Batch:
+    """One batch at a time, on one thread."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.stop = threading.Event()
+        self.thread = None
+        self.state = {"running": False, "items": [], "message": ""}
+
+    def start(self, files, src, out, settings, existing):
+        with self.lock:
+            if self.thread and self.thread.is_alive():
+                raise Refused("Es läuft bereits ein Stapel")
+            self.stop.clear()
+            self.state = {
+                "running": True, "started": time.time(), "out": str(out), "message": "",
+                "items": [{"name": str(p.relative_to(src)), "state": "wartet", "progress": 0} for p in files],
+            }  # fmt: skip
+            self.thread = threading.Thread(
+                target=self._run, args=(files, src, out, settings, existing), daemon=True
+            )
+            self.thread.start()
+
+    def _run(self, files, src, out, settings, existing):
+        awake(True)
+        try:
+            with BUSY:
+                for path, item in zip(files, self.state["items"]):
+                    if self.stop.is_set():
+                        item["state"] = "abgebrochen"
+                        continue
+                    self._one(path, item, src, out, settings, existing)
+        finally:
+            awake(False)
+            _used[0] = time.monotonic()
+            self.state["running"] = False
+            self.state["finished"] = time.time()
+
+    def _one(self, path, item, src, out, settings, existing):
+        dst = out / path.relative_to(src).parent / f"{path.stem}-KlarRaw.dng"
+        if dst.exists():
+            if existing == "skip":
+                item.update(state="übersprungen", progress=1, note="Ergebnis gibt es schon")
+                return
+            if existing == "number":
+                n = 2
+                while dst.exists():
+                    dst = dst.with_name(f"{path.stem}-KlarRaw-{n}.dng")
+                    n += 1
+        item.update(state="läuft", started=time.time())
+
+        def progress(done, total):
+            item["progress"] = round(done / total * 0.95, 3)
+
+        try:
+            r = pipeline.process(path, dst, settings, progress, self.stop.is_set)
+            item.update(state="fertig", progress=1, out=str(dst), **r)
+            if r["warning"]:
+                item["note"] = f"Metadaten nicht übernommen: {r['warning']}"
+        except engines.Stopped:
+            item["state"] = "abgebrochen"
+        except rawio.Unsupported as e:
+            item.update(state="Fehler", note=str(e))
+        except MemoryError:
+            item.update(state="Fehler", note="Zu wenig Arbeitsspeicher für dieses Bild")
+        except Exception as e:
+            log(traceback.format_exc())
+            item.update(state="Fehler", note=str(e) or type(e).__name__)
+
+
+class Downloads:
+    def __init__(self):
+        self.state = {}
+        self.lock = threading.Lock()
+
+    def start(self, model):
+        with self.lock:
+            if self.state.get(model, {}).get("running"):
+                return
+            self.state[model] = {"running": True, "progress": 0, "error": ""}
+        threading.Thread(target=self._run, args=(model,), daemon=True).start()
+
+    def _run(self, model):
+        st = self.state[model]
+        try:
+            models.fetch(model, lambda d, t: st.update(progress=round(d / max(t, 1), 3)))
+        except Exception as e:
+            log(traceback.format_exc())
+            st["error"] = f"Download fehlgeschlagen: {e}"
+        finally:
+            st["running"] = False
+
+
+BUSY = threading.Lock()  # one heavy computation at a time
+BATCH = Batch()
+DOWNLOADS = Downloads()
+IMAGES = OrderedDict()  # finished JPEGs of the comparison
+_frame = {}
+_used = [0.0]  # when the last computation began; 0: nothing is held
+
+
+def log(text):
+    if os.environ.get("KLARRAW_ROOTS"):
+        print(text.rstrip(), file=sys.stderr, flush=True)  # for the container's log
+    try:
+        p = models.data_dir() / "klarraw.log"
+        if p.exists() and p.stat().st_size > 2_000_000:
+            p.replace(p.with_suffix(".old.log"))
+        with open(p, "a", encoding="utf-8") as f:
+            f.write(time.strftime("%F %T ") + text.rstrip() + "\n")
+    except OSError:
+        pass
+
+
+def keep(jpeg):
+    key = secrets.token_hex(8)
+    IMAGES[key] = jpeg
+    while len(IMAGES) > 60:
+        IMAGES.popitem(last=False)
+    return f"/image/{key}.jpg"
+
+
+def open_frame(path, settings):
+    key = (str(path), path.stat().st_mtime, settings.hot_pixels, settings.lens)
+    if _frame.get("key") != key:
+        _frame.clear()
+        f = pipeline.load(path, settings)
+        s = render.small(f)
+        if settings.lens and f.lens:
+            s = f.lens.sized(s.shape[:2]).apply(s, (0, 0), (0, 0, *s.shape[:2]), pipeline.darkest(f), f.wb)
+        _frame.update(key=key, frame=f, small=s, gain=render.exposure(f, s))
+    return _frame["frame"], _frame["small"], _frame["gain"]
+
+
+def turn(u, v, flip):
+    """A point (u right, v down; 0..1) on the upright picture -> on the sensor."""
+    return {3: (1 - u, 1 - v), 5: (1 - v, u), 6: (v, 1 - u)}.get(flip, (u, v))
+
+
+def heavy():
+    if BATCH.state["running"] or not BUSY.acquire(timeout=0.2):
+        raise Refused("Gerade wird gerechnet, bitte kurz warten")
+    _used[0] = time.monotonic()
+
+
+def api_preview(q):
+    path, st = allowed(q["file"]), pipeline.Settings.of(q.get("settings"))
+    heavy()
+    try:
+        f, small, gain = open_frame(path, st)
+        pic = render.upright(render.srgb8(f, small, gain), f.flip)
+        y, x, h, w = f.crop
+        return {
+            "image": keep(render.encode(pic, size=1400)),
+            "camera": f"{f.make} {f.model}".strip(), "iso": f.iso, "kind": f.kind,
+            "width": w if f.flip in (0, 3) else h, "height": h if f.flip in (0, 3) else w,
+            "crop": COMPARE, "auto": models.pick("auto", f.kind),
+            "luma": round(pipeline.strength(st, f.iso)[0] * 100),
+            "lens": f.lens_name, "corrected": bool(f.lens),
+        }  # fmt: skip
+    finally:
+        BUSY.release()
+
+
+def api_compare(q):
+    path, st = allowed(q["file"]), pipeline.Settings.of(q.get("settings"))
+    wanted = q["model"]
+    heavy()
+    try:
+        f, _, gain = open_frame(path, st)
+        u, v = turn(float(q.get("x", 0.5)), float(q.get("y", 0.5)), f.flip)
+        h, w = f.crop[2:]
+        side = min(COMPARE, h, w)
+        view = (int(min(max(v * h - side / 2, 0), h - side)), int(min(max(u * w - side / 2, 0), w - side)), side, side)
+        t = time.time()
+        if wanted != "original":
+            st.model = wanted
+        rgb, _, luma = pipeline.develop(f, st, view, original=wanted == "original")
+        pic = render.upright(render.srgb8(f, rgb, gain), f.flip)
+        return {"image": keep(render.encode(pic, quality=95)), "seconds": round(time.time() - t, 1),
+                "luma": round(luma * 100)}  # fmt: skip
+    finally:
+        BUSY.release()
+
+
+def api_browse(q):
+    path = q.get("path")
+    if not path:
+        rs = roots()
+        if len(rs) == 1:
+            path = str(rs[0])
+        else:
+            places = []
+            if not os.environ.get("KLARRAW_ROOTS"):
+                for n, label in (("Pictures", "Bilder"), ("Desktop", "Desktop"), ("Downloads", "Downloads")):
+                    if (Path.home() / n).is_dir():
+                        places.append({"name": label, "path": str(Path.home() / n)})
+            return {"path": "", "parent": None, "raws": 0,
+                    "dirs": places + [{"name": str(r), "path": str(r)} for r in rs]}  # fmt: skip
+    p = allowed(path)
+    dirs, raws = [], 0
+    try:
+        with os.scandir(p) as it:
+            for e in it:
+                try:
+                    if e.is_dir():
+                        if not e.name.startswith((".", "$", "@")):
+                            dirs.append({"name": e.name, "path": e.path})
+                    elif is_raw(Path(e.name)):
+                        raws += 1
+                except OSError:
+                    continue
+    except PermissionError as e:
+        raise Refused("Kein Zugriff auf diesen Ordner") from e
+    except (FileNotFoundError, NotADirectoryError) as e:
+        raise Refused("Diesen Ordner gibt es nicht") from e
+    at_root = p in roots()
+    parent = None if at_root and len(roots()) == 1 else ("" if at_root or p.parent == p else str(p.parent))
+    return {"path": str(p), "parent": parent, "raws": raws,
+            "dirs": sorted(dirs, key=lambda d: d["name"].lower())}  # fmt: skip
+
+
+def _source(q):
+    src = allowed(q["folder"])
+    if not src.is_dir():
+        raise Refused("Diesen Ordner gibt es nicht")
+    out = allowed(q["out"]) if q.get("out") else src / "KlarRaw"
+    return src, out
+
+
+def api_files(q):
+    src, out = _source(q)
+    files = raws_in(src, bool(q.get("recursive")), out)
+    return {"out": str(out), "files": [
+        {"name": str(p.relative_to(src)), "path": str(p), "mb": round(p.stat().st_size / 1e6)} for p in files]}  # fmt: skip
+
+
+def api_start(q):
+    src, out = _source(q)
+    st = pipeline.Settings.of(q.get("settings"))
+    files = raws_in(src, bool(q.get("recursive")), out)
+    if not files:
+        raise Refused("Keine RAW-Dateien in diesem Ordner")
+    need = ["okeinla", "greycard-best"] if st.model == "auto" else [st.model]
+    missing = [m["name"] for m in models.status() if m["id"] in need and not m["ready"]]
+    if missing:
+        raise Refused("Bitte zuerst laden: " + ", ".join(missing))
+    try:
+        out.mkdir(parents=True, exist_ok=True)
+        probe = out / ".klarraw-test"
+        probe.write_bytes(b"")
+        probe.unlink()
+    except OSError as e:
+        raise Refused(f"In den Zielordner kann nicht geschrieben werden: {out}") from e
+    save(q)
+    _frame.clear()
+    BATCH.start(files, src, out, st, q.get("existing", "skip"))
+    return {"count": len(files), "out": str(out)}
+
+
+def api_stop(q):
+    BATCH.stop.set()
+    return {}
+
+
+def api_status(q):
+    return {"batch": BATCH.state, "now": time.time(), "downloads": DOWNLOADS.state}
+
+
+def api_download(q):
+    if q["model"] not in models.MODELS:
+        raise Refused("Unbekanntes Modell")
+    DOWNLOADS.start(q["model"])
+    return {}
+
+
+def api_init(q):
+    try:
+        saved = json.loads((models.data_dir() / "settings.json").read_text("utf-8"))
+    except (OSError, ValueError):
+        saved = {}
+    return {"version": __version__, "models": models.status(), "saved": saved, "cores": native.cores(),
+            "defaults": asdict(pipeline.Settings()), "exiftool": bool(dng.exiftool()),
+            "data": str(models.data_dir()), "windows": sys.platform == "win32"}  # fmt: skip
+
+
+def save(q):
+    keep_ = {k: q.get(k) for k in ("folder", "out", "recursive", "existing", "settings")}
+    (models.data_dir() / "settings.json").write_text(json.dumps(keep_, ensure_ascii=False), "utf-8")
+
+
+def api_open(q):
+    """Show the result folder in Explorer; Windows on this computer only."""
+    p = allowed(q["path"])
+    if sys.platform != "win32" or not p.is_dir():
+        raise Refused("Nur unter Windows möglich")
+    os.startfile(str(p))
+    return {}
+
+
+def api_quit(q):
+    if os.environ.get("KLARRAW_ROOTS"):
+        raise Refused("Der Server wird über den Container beendet")
+    BATCH.stop.set()
+    threading.Timer(0.3, os._exit, (0,)).start()
+    return {}
+
+
+API = {n[4:]: f for n, f in list(globals().items()) if n.startswith("api_")}
+
+
+class Handler(BaseHTTPRequestHandler):
+    token = ""
+    hosts = None
+    seen = False
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *a):
+        pass
+
+    def _send(self, code, body, kind="application/json; charset=utf-8"):
+        self.send_response(code)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _json(self, code, data):
+        self._send(code, json.dumps(data, ensure_ascii=False).encode("utf-8"))
+
+    def _host_ok(self):
+        # a web page elsewhere must not reach this server under a name of its own
+        host = (self.headers.get("Host") or "").rsplit(":", 1)[0].strip("[]").lower()
+        return known_host(host) if self.hosts is None else host in self.hosts
+
+    def do_GET(self):
+        if not self._host_ok():
+            return self._json(403, {"error": "Unbekannter Name, bitte in KLARRAW_HOSTS eintragen"})
+        path = urlsplit(self.path).path
+        if path == "/":
+            page = (WEB / "index.html").read_text("utf-8").replace("%TOKEN%", self.token)
+            return self._send(200, page.encode("utf-8"), "text/html; charset=utf-8")
+        if path in ("/app.js", "/app.css"):
+            kind = "text/javascript" if path.endswith("js") else "text/css"
+            return self._send(200, (WEB / path[1:]).read_bytes(), kind + "; charset=utf-8")
+        if path == "/health":
+            return self._json(200, {"app": "klarraw", "version": __version__})
+        m = re.fullmatch(r"/image/([0-9a-f]{16})\.jpg", path)
+        if m and m[1] in IMAGES:
+            return self._send(200, IMAGES[m[1]], "image/jpeg")
+        self._json(404, {"error": "Nicht gefunden"})
+
+    def do_POST(self):
+        Handler.seen = True
+        n = int(self.headers.get("Content-Length") or 0)
+        body = self.rfile.read(n) if 0 <= n <= 4_000_000 else b""
+        if not self._host_ok() or not secrets.compare_digest(self.headers.get("X-KlarRaw", ""), self.token):
+            return self._json(403, {"error": "Bitte die Seite neu laden"})
+        fn = API.get(urlsplit(self.path).path.removeprefix("/api/"))
+        if not fn:
+            return self._json(404, {"error": "Nicht gefunden"})
+        try:
+            self._json(200, fn(json.loads(body or b"{}")))
+        except (Refused, rawio.Unsupported, FileNotFoundError) as e:
+            self._json(400, {"error": str(e)})
+        except Exception as e:
+            log(traceback.format_exc())
+            self._json(500, {"error": f"Unerwarteter Fehler: {e}"})
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = sys.platform != "win32"
+
+
+def quit_when_abandoned(minutes=5):
+    """End the program some minutes after its window was closed, never during work. Counted
+    in ticks, so a computer waking from sleep does not look like a closed window."""
+
+    def watch():
+        idle = 0
+        while idle < minutes * 6:
+            time.sleep(10)
+            seen, Handler.seen = Handler.seen, False
+            busy = BATCH.state["running"] or any(d["running"] for d in DOWNLOADS.state.values())
+            idle = 0 if seen or busy else idle + 1
+        os._exit(0)
+
+    threading.Thread(target=watch, daemon=True).start()
+
+
+def free_when_idle(minutes=5):
+    """A server runs for months: give the memory of models and picture back after work."""
+
+    def watch():
+        while True:
+            time.sleep(15)
+            if _used[0] and time.monotonic() - _used[0] > minutes * 60 and BUSY.acquire(blocking=False):
+                try:
+                    _frame.clear()
+                    IMAGES.clear()
+                    engines.release()
+                    _used[0] = 0.0
+                finally:
+                    BUSY.release()
+
+    threading.Thread(target=watch, daemon=True).start()
+
+
+def finish(*_):
+    """End on request of the container: the picture in work is dropped, finished ones stay."""
+
+    def end():
+        BATCH.stop.set()
+        if BATCH.thread:
+            BATCH.thread.join(8)
+        os._exit(0)
+
+    threading.Thread(target=end, daemon=True).start()
+
+
+def make(host="127.0.0.1", port=8750):
+    Handler.token = secrets.token_urlsafe(24)
+    Handler.hosts = {"127.0.0.1", "localhost", "::1"} if host == "127.0.0.1" else None
+    for p in [port] if host != "127.0.0.1" else range(port, port + 20):
+        try:
+            return Server((host, p), Handler)
+        except OSError:
+            continue
+    raise SystemExit("Kein freier Port gefunden")
+
+

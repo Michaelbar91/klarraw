@@ -1,0 +1,24 @@
+<?xml version="1.0"?>
+<Container version="2">
+  <Name>KlarRaw</Name>
+  <Repository>ghcr.io/michaelbar91/klarraw:latest</Repository>
+  <Registry>https://github.com/Michaelbar91/klarraw/pkgs/container/klarraw</Registry>
+  <Network>bridge</Network>
+  <Shell>bash</Shell>
+  <Privileged>false</Privileged>
+  <Support>https://github.com/Michaelbar91/klarraw/issues</Support>
+  <Project>https://github.com/Michaelbar91/klarraw</Project>
+  <Overview>Entrauscht ganze Ordner von RAW-Dateien mit offenen KI-Modellen und schreibt lineare DNGs. Rechnet nur auf der CPU. Ohne Anmeldung: nur im Heimnetz benutzen.</Overview>
+  <Category>MediaApp:Photos Tools:</Category>
+  <WebUI>http://[IP]:[PORT:8750]</WebUI>
+  <TemplateURL>https://raw.githubusercontent.com/Michaelbar91/klarraw/main/unraid/my-klarraw.xml</TemplateURL>
+  <Icon>https://raw.githubusercontent.com/Michaelbar91/klarraw/main/unraid/icon.png</Icon>
+  <ExtraParams>--cpu-shares=256</ExtraParams>
+  <Config Name="Bilder" Target="/bilder" Default="" Mode="rw" Description="Ordner oder Freigabe mit den RAW-Dateien, zum Beispiel /mnt/user/Fotos. Die Ergebnisse kommen in einen Unterordner KlarRaw; Originale werden nie geändert." Type="Path" Display="always" Required="true" Mask="false"></Config>
+  <Config Name="Ausgabe (freiwillig)" Target="/ausgabe" Default="" Mode="rw" Description="Anderer Ort für die Ergebnisse. Dann kann „Bilder“ auf nur lesen stehen." Type="Path" Display="always" Required="false" Mask="false"></Config>
+  <Config Name="Weboberfläche" Target="8750" Default="8750" Mode="tcp" Description="Port im Heimnetz" Type="Port" Display="always" Required="true" Mask="false">8750</Config>
+  <Config Name="Daten" Target="/daten" Default="/mnt/user/appdata/klarraw" Mode="rw" Description="Modelle (bis 350 MB) und Einstellungen" Type="Path" Display="advanced" Required="true" Mask="false">/mnt/user/appdata/klarraw</Config>
+  <Config Name="PUID" Target="PUID" Default="99" Mode="" Description="Benutzer der Ergebnisse, 99 = nobody" Type="Variable" Display="advanced" Required="true" Mask="false">99</Config>
+  <Config Name="PGID" Target="PGID" Default="100" Mode="" Description="Gruppe der Ergebnisse, 100 = users" Type="Variable" Display="advanced" Required="true" Mask="false">100</Config>
+  <Config Name="KLARRAW_HOSTS" Target="KLARRAW_HOSTS" Default="" Mode="" Description="Nur hinter einem Reverse Proxy: dessen Namen, durch Komma getrennt" Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
+</Container>
