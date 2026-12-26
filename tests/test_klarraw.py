@@ -150,6 +150,20 @@ class Drift(unittest.TestCase):
             self.assertLess(np.abs(got - true)[:, :600].max(), 4e-4)  # right up to the edge
             self.assertLess(np.abs(got - true)[:, 600:].max(), 4e-4)
 
+    def test_dark_thing_before_a_window(self):
+        """Nearly the whole tile glares, and the network tints what little is dark. The steps in
+        between hold hardly any samples: left out, they stood there as a glowing orange line."""
+        y, x = np.mgrid[:512, :512]
+        far = np.hypot(y - 256, x - 256)
+        true = np.interp(far, [0, 14, 40, 60], [0.05, 0.10, 0.60, 0.80]).astype(np.float32)
+        tint = np.interp(true, [0.05, 0.8], [1, 0])[None] * np.array([0.09, -0.09, -0.06])[:, None, None]
+        v = list((true + tint).astype(np.float32))
+        drift = engines._Drift(v)
+        for c in range(3):
+            at = [(true[i::2, j::2], v[c][i::2, j::2], np.s_[i::2, j::2]) for _, i, j in engines.SITES[c]]
+            off = np.abs(v[c] + drift(at) - true)
+            self.assertLess(off[far < 30].max(), 0.03)
+
 
 class Sharpen(unittest.TestCase):
     """A slanted edge and flat noise, blurred by a known lens."""

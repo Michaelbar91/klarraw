@@ -255,6 +255,7 @@ def _fit(src, pred, clip=0.98):
 SITES = (((0, 0, 0),), ((1, 0, 1), (2, 1, 0)), ((3, 1, 1),))
 CELL = 64  # pixels of the finished picture
 FLOOR, STOPS, LEVELS = 0.0005, 1.5, 8  # brightness steps of the drift correction
+LEAN = 0.02  # what the samples of the next step count, squared for the one after it
 
 
 class _Drift:
@@ -266,7 +267,9 @@ class _Drift:
     def __init__(self, fitted):
         h, w = self.shape = fitted[0].shape
         self.ny, self.nx = max(round(h / CELL), 1), max(round(w / CELL), 1)
-        light = np.maximum((fitted[0] + 2 * fitted[1] + fitted[2]) / 4, 0)
+        light = (fitted[0] + 2 * fitted[1] + fitted[2]) / 4
+        # in a tinted tile the dark end can lie below 0: cut there, it would show as an edge
+        light = np.maximum(light - min(np.quantile(light[::4, ::4], 0.002), 0), 0)
         z = np.log2(light + FLOOR, dtype=np.float32) - np.float32(np.log2(FLOOR))
         z = np.minimum(z / STOPS, LEVELS - 1)
         # only the brightnesses that occur
@@ -289,11 +292,17 @@ class _Drift:
                 m = m[at]
                 d[i] += np.add.reduceat(np.add.reduceat(diff * m, ey, 0), ex, 1)
                 k[i] += np.add.reduceat(np.add.reduceat(ok * m, ey, 0), ex, 1)
+        if k.sum() < 200:
+            return out
         for i, m in enumerate(self.levels):
-            if k[i].sum() < 200:
-                continue
+            if k[i].sum() < 200 <= sum(float(m[at].sum()) for _, _, at in triples):
+                continue  # all clipped: nothing to go by
+            # A brightness that hardly occurs takes over from those next to it. Left out, it
+            # keeps the network's tint: a glaring line around dark things in front of a window
+            share = LEAN ** np.abs(np.arange(len(k)) - i)
+            di, ki = np.tensordot(share, d, 1), np.tensordot(share, k, 1)
             # where a cell has few samples of this brightness, the tile's mean for it counts
-            grid = (_box3(d[i]) + 200 * d[i].sum() / k[i].sum()) / (_box3(k[i]) + 200)
+            grid = (_box3(di) + 200 * di.sum() / ki.sum()) / (_box3(ki) + 200)
             out += m * (self.uy @ grid.astype(np.float32) @ self.ux.T)
         return out
 
