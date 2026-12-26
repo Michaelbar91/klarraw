@@ -3,6 +3,7 @@
 import json
 import math
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -38,43 +39,122 @@ class Settings:
         return s
 
 
-GRAIN = (200, 1600, 3200, 12800, 51200), (0.35, 0.70, 0.74, 0.84, 0.90)
+GRAIN = (200, 1600, 3200, 12800, 51200), (0.35, 0.70, 0.73, 0.71, 0.80)
 
 
 def strength(settings, iso):
     """(luma, chroma) in 0..1. Automatic: a third at ISO 200, since a clean picture has little
-    noise to lose and much texture; from there so much that the fine grain which stays grows
-    only slowly. A picture without any looks soft; 0.73 at ISO 2500 leaves what DxO leaves."""
+    noise to lose and much texture; from ISO 1600 on a steady 70 to 73 %. A picture without any
+    grain looks soft: DxO PureRAW, too, leaves about 30 % at every ISO from 2500 to 12800."""
     luma = settings.luma / 100
     if settings.auto_strength:
         luma = float(np.interp(math.log2(iso), np.log2(GRAIN[0]), GRAIN[1])) if iso > 0 else 0.8
     return luma, settings.chroma / 100
 
 
-def give_back(out, noise, wb, luma, chroma, detail=None):
+OUTLIER = 2.5  # noise beyond so many standard deviations would return as a speck, not as grain
+
+
+def give_back(out, noise, wb, luma, chroma, detail=None, sd=None):
     """Return (1 - luma) of the brightness noise, or the share `detail` (per pixel) where that is
-    more, and (1 - chroma) of the colour noise. `noise`: camera RGB, what was taken out."""
+    more, and (1 - chroma) of the colour noise. `noise`: camera RGB, what was taken out; `sd`:
+    how strong it should be (a function of the balanced luma). With it, single strong specks stay
+    out, and the grain thins out where the picture is hardly brighter than its noise."""
     g = wb.astype(np.float32)
     for y in range(0, out.shape[0], 256):
         s = np.s_[y : y + 256]
         d = noise[s] * g
-        lum = (d @ sharpen.LUMA)[..., None]
-        k = np.float32(1 - luma)
+        lum = d @ sharpen.LUMA
+        k = np.full(lum.shape, 1 - luma, np.float32)
+        grain = lum
+        if sd is not None:
+            level = np.maximum((out[s] * g) @ sharpen.LUMA, 0)
+            strong = sd(level)
+            grain = np.clip(lum, -OUTLIER * strong, OUTLIER * strong)
+            k *= 1 - np.float32(luma * 0.5) * (1 - np.minimum(level / (4 * strong + 1e-9), 1))
         if detail is not None:
-            k = np.maximum(k, detail[s][..., None])
-        out[s] += (k * lum + np.float32(1 - chroma) * (d - lum)) / g
+            k = np.maximum(k, detail[s])
+        out[s] += ((k * grain)[..., None] + np.float32(1 - chroma) * (d - lum[..., None])) / g
+    return out
+
+
+def _grain(frame):
+    """Standard deviation of the brightness noise by the balanced luma (green = 1)."""
+    _, (a, b) = sharpen.noise_of(frame)
+    m = float(frame.wb.max())
+    return lambda lum: np.sqrt(np.maximum(lum, 0) * np.float32(a * m) + np.float32(b * m * m))
+
+
+def _step(x, lo, hi):
+    t = np.clip((x - lo) / (hi - lo), 0, 1)
+    return t * t * (3 - 2 * t)
+
+
+BLOCK, REACH = 16, 12  # the surroundings of a clipped place: 12 blocks of 16 pixels
+
+
+def _around_white(noisy):
+    """Coarse map, 0 to 1: how close a larger clipped place is; None: there is none."""
+    h, w = (max(n // BLOCK, 1) for n in noisy.shape[:2])
+    white = np.zeros((h, w), np.float32)
+    for y in range(h):
+        row = noisy[y * BLOCK : (y + 1) * BLOCK, : w * BLOCK].max(2) > 0.95
+        white[y] = row.reshape(row.shape[0], w, -1).mean((0, 2)) > 0.25
+    if not white.any():
+        return None
+    return native.smooth(-native.least(native.least(-white, REACH, 0), REACH, 1), 1.5)
+
+
+def _follow(d, guide):
+    """The part of `d` that goes with the guide's brightness around each pixel (a guided filter
+    with a soft window of about 5 pixels): keeps to edges, lets no noise through."""
+
+    def mean(v):
+        return native.smooth(native.smooth(v, 4.0), 4.0)
+
+    m = mean(guide)
+    var = mean(guide * guide) - m * m + np.float32(1e-3)
+    out = []
+    for c in range(3):
+        e = np.ascontiguousarray(d[..., c])
+        me = mean(e)
+        a = (mean(guide * e) - m * me) / var
+        out.append(mean(a) * guide + mean(me - a * m))
     return out
 
 
 def keep_highlights(clean, noisy):
-    """Near clipping the RawNIND family drifts in colour, while noise there is negligible:
-    fade to the plain demosaic between 75 % and 92 % of white."""
-    for y in range(0, clean.shape[0], 256):
-        top = noisy[y : y + 256].max(2, keepdims=True)
-        t = np.clip((top - 0.75) / 0.17, 0, 1)
-        if t.any():
-            t = t * t * (3 - 2 * t)
-            clean[y : y + 256] += t * (noisy[y : y + 256] - clean[y : y + 256])
+    """Around clipped places, and close to clipping in general, the RawNIND family drifts in
+    colour (grey turns pink), while noise there is negligible: lay the picture back on the
+    colours of the plain demosaic. Clipped places are taken as they are. In place."""
+    n, step = 32, 256
+    h, w = clean.shape[:2]
+    around = _around_white(noisy)
+    if around is not None:
+        uy, ux = engines._ramps(h, around.shape[0]), engines._ramps(w, around.shape[1]).T
+    starts = range(0, h, step)
+    # the strips overlap, and each is to see its neighbours as they were
+    edges = [(clean[max(y - n, 0) : y].copy(), clean[y + step : y + step + n].copy()) for y in starts]
+
+    def work(y, above, below):
+        near = 0 if around is None else uy[y : y + step] @ around @ ux
+        raw = noisy[max(y - n, 0) : y + step + n]
+        if raw.max() <= 0.75 and not np.any(near):
+            return
+        s = np.s_[len(above) : len(above) + min(step, h - y)]
+        was = np.concatenate([above, clean[y : y + step], below])
+        guide = np.sqrt(np.maximum(native.smooth(was @ sharpen.LUMA, 1.0), 0))
+        top = native.smooth(raw.max(2), 2.0)[s]
+        t = np.maximum(_step(top, 0.75, 0.92), near * _step(guide[s] ** 2, 0.08, 0.2))
+        if not t.any():
+            return
+        clipped = _step(top, 0.95, 0.99)
+        for c, low in enumerate(_follow(raw - was, guide)):
+            new = was[s][..., c] + t * low[s]
+            clean[y : y + step, :, c] = new + clipped * (raw[s][..., c] - new)
+
+    with ThreadPoolExecutor(native.cores()) as pool:
+        list(pool.map(lambda a: work(a[0], *a[1]), zip(starts, edges)))
     return clean
 
 
@@ -99,7 +179,7 @@ def denoise(frame, settings, region=None, progress=None, stop=lambda: False):
     # the picture is sharpened, what is given back of the noise is not
     detail = sharpen.apply(frame, clean, region, level, engine)
     if luma < 1 or chroma < 1 or detail is not None:
-        give_back(clean, noise, frame.wb, luma, chroma, detail)
+        give_back(clean, noise, frame.wb, luma, chroma, detail, _grain(frame))
     return clean, mid, luma
 
 
@@ -133,6 +213,7 @@ def load(path, settings):
     f.make = str(tags.get("Make") or "").strip()
     f.model = str(tags.get("Model") or "").strip()
     f.lens_name = str(tags.get("LensModel") or "").strip()
+    f.crop = rawio.crop_of(f, tags)
     f.lens = lens.read(tags, f.crop[2:])
     try:
         f.iso = f.iso or float(tags.get("ISO") or 0)

@@ -49,6 +49,7 @@ class Frame:
     crop: tuple  # y0, x0, h, w inside x
     flip: int
     iso: float
+    margin: tuple = (0, 0)  # where x begins on the whole sensor
     make: str = ""
     model: str = ""
     taps: native.Taps = None
@@ -114,6 +115,34 @@ class Frame:
                     raise RuntimeError("LibRaw liefert auf diesem Rechner ein falsches Bild, bitte melden")
 
 
+CROP_TAGS = ("DefaultCropOrigin", "DefaultCropSize", "RawImageCropTopLeft", "RawImageCroppedSize")
+
+
+def crop_of(frame, tags):
+    """The whole picture as Sony and Fujifilm record it, whatever format (16:9, 1:1) the camera
+    was set to. LibRaw follows that format, and is a few pixels off on some models."""
+
+    def two(name):
+        try:
+            a, b = (int(float(t)) for t in str(tags.get(name)).replace("x", " ").split())
+            return a, b
+        except ValueError:
+            return None
+
+    kind = frame.path.suffix.lower()
+    if kind == ".arw" and two("DefaultCropOrigin") and two("DefaultCropSize"):
+        (x, y), (w, h) = two("DefaultCropOrigin"), two("DefaultCropSize")
+    elif kind == ".raf" and two("RawImageCropTopLeft") and two("RawImageCroppedSize"):
+        (y, x), (w, h) = two("RawImageCropTopLeft"), two("RawImageCroppedSize")
+        y, x = y - frame.margin[0], x - frame.margin[1]
+    else:
+        return frame.crop
+    fh, fw = frame.shape
+    if min(y, x) < 0 or y + h > fh or x + w > fw or h < 0.95 * fh or w < 0.95 * fw:
+        return frame.crop
+    return y, x, h, w
+
+
 def load(path, hot_pixels=True):
     path = Path(path)
     try:
@@ -161,12 +190,14 @@ def load(path, hot_pixels=True):
         h, w = x.shape
         y0, x0 = max(s.crop_top_margin - s.top_margin, 0), max(s.crop_left_margin - s.left_margin, 0)
         ch, cw_ = min(s.crop_height, h - y0), min(s.crop_width, w - x0)
-        if s.crop_height == 0 or ch < 0.8 * h or cw_ < 0.8 * w:
+        if s.crop_height == 0 or ch < 0.95 * h or cw_ < 0.95 * w:
             # no crop given, or an in-camera crop (APS-C mode, 16:9): keep the whole sensor
             y0, x0, ch, cw_ = 0, 0, h, w
         crop = (y0, x0, ch, cw_)
         flip, iso = int(s.flip), float(raw.other.iso_speed or 0)
+        margin = s.top_margin, s.left_margin
     f = Frame(path, np.ascontiguousarray(x), cfa, kind, phase, wb, xyz, crop, flip, iso)
+    f.margin = margin
     f._black, f._white = black, white
     f.taps = native.Taps(cfa, kind == "bayer")
     # on the samples below black too: cut at 0 they would show half the noise a dark frame has

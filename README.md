@@ -51,8 +51,8 @@ Ziehen in einem Bild verschiebt alle gemeinsam.
 
 ## Einstellungen
 
-- **Stärke nach ISO**: bei ISO 200 werden 35 % des Helligkeitsrauschens entfernt, bei ISO 3200 74 %,
-  bei ISO 51200 90 %. Das übrige feine Korn hält das Bild lebendig. Für ein ganz glattes Bild
+- **Stärke nach ISO**: bei ISO 200 werden 35 % des Helligkeitsrauschens entfernt, ab ISO 1600 rund
+  70 %, bei ISO 51200 80 %. Das übrige feine Korn hält das Bild lebendig. Für ein ganz glattes Bild
   ausschalten und den Regler auf 100 % stellen.
 - **Farbrauschen**: 100 % entfernt alles.
 - **Schärfen**: KlarRaw misst an den schärfsten Kanten des Bildes, wie unscharf Objektiv und Sensor
@@ -64,6 +64,7 @@ Ziehen in einem Bild verschiebt alle gemeinsam.
   die Sony- und Fujifilm-Kameras zum Objektiv ins RAW schreiben. Fehlen sie (alte Kameras, manuelle
   Objektive), bleibt das Bild geometrisch unverändert. Im RAW-Konverter dann kein Objektivprofil
   zusätzlich anwenden, sonst wird doppelt korrigiert.
+- Das Ergebnis zeigt bei Sony und Fujifilm immer den ganzen Sensor, auch wenn die Kamera auf 16:9 stand.
 - **Hotpixel entfernen**: ersetzt einzelne defekte Bildpunkte vor dem Entrauschen.
 
 ## Grenzen dieser Testversion

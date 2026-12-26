@@ -9,14 +9,15 @@ LUMA = np.array([0.25, 0.5, 0.25], np.float32)
 SIDE = 4  # difference samples to each side of an edge
 ROWS = 9  # averaged along the edge
 PEDESTAL = 0.002
-OVERSHOOT = 0.12  # beyond the 3x3 surroundings, as a share of their range
+WIDEST = 1.15  # sigma in the centre; what looks wider is out of focus rather than a soft lens
+OVERSHOOT = 0.25  # beyond the 3x3 surroundings, as a share of their range
 # blur that stays after sharpening (sigma in pixels), how much of the sharpening is applied, and
 # how much of the denoiser's leavings returns where there is texture: they hold real detail too
 LEVELS = {
     "off": None,
     "soft": (0.4, 1.0, 0.15),
-    "standard": (0.2, 1.3, 0.25),  # closest to DxO PureRAW's standard, on an A1 picture at ISO 2500
-    "strong": (0.0, 1.7, 0.35),
+    "standard": (0.2, 1.4, 0.25),  # closest to DxO PureRAW's standard on 8 pictures, ISO 2500 to 12800
+    "strong": (0.0, 1.8, 0.35),
     "hard": (0.0, 2.3, 0.45),
 }
 # structure over noise at which sharpening starts and is full, by the noise a model leaves.
@@ -72,7 +73,7 @@ def _edges(lum, noise, shape, origin, flipped):
     return np.sqrt(np.maximum(var, 0.04)), r
 
 
-def _luma(frame):
+def noise_of(frame):
     """Weights of the luma of white-balanced camera RGB, and its noise a * level + b."""
     k = (frame.wb / frame.wb.max()).astype(np.float32) * LUMA
     # each channel stands on a third to a half of the photosites, so interpolation evens some
@@ -86,7 +87,7 @@ def measure(frame):
     are, so they are taken to be somewhat softer than the centre in any case."""
     img = frame.demosaic(True)
     h, w = frame.shape
-    k, noise = _luma(frame)
+    k, noise = noise_of(frame)
     sig, rad = [np.zeros(0)], [np.zeros(0)]
     for y in range(0, h, 1024):
         lum = np.maximum(img[y : y + 1024 + ROWS], 0) @ k
@@ -105,7 +106,7 @@ def measure(frame):
             wt.append(min(int(z.sum()), 1000))
     m, t, wt = np.array(m, float), np.array(t), np.sqrt(np.array(wt, float))
     c, d = np.linalg.lstsq(m * wt[:, None], t * wt, rcond=None)[0]
-    c = float(np.clip(c, 0.5, 1.0))
+    c = float(np.clip(c, 0.5, WIDEST))
     return c, c + float(np.clip(d, 0.25, 0.5)), len(sig)
 
 
@@ -138,7 +139,7 @@ def apply(frame, rgb, region, level, engine):
     ty, tx = np.arange(0, h, TILE) + TILE / 2 + y0, np.arange(0, w, TILE) + TILE / 2 + x0
     r2 = ((ty[:, None] - fh / 2) ** 2 + (tx[None] - fw / 2) ** 2) / (fh**2 + fw**2) * 4
     sigma = np.sqrt(np.maximum((centre + (corner - centre) * r2) ** 2 - rest**2, 0.01))
-    k, noise = _luma(frame)
+    k, noise = noise_of(frame)
     lum = np.maximum(rgb @ k, 0) + np.float32(PEDESTAL)
     sharp = native.deconvolve(lum, sigma, TILE, 12)
     new, texture = native.sharpen_gate(lum, sharp, noise, *GATE[engine], amount, OVERSHOOT)

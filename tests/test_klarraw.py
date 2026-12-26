@@ -13,7 +13,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 os.environ.setdefault("KLARRAW_DATA", tempfile.mkdtemp())
-from klarraw import dng, engines, lens, pipeline, render, server, sharpen  # noqa: E402
+from klarraw import dng, engines, lens, pipeline, rawio, render, server, sharpen  # noqa: E402
 
 
 class Dng(unittest.TestCase):
@@ -43,11 +43,26 @@ class Dng(unittest.TestCase):
         self.assertEqual(dng.camera_name("Canon", "Canon EOS R5"), "Canon EOS R5")
 
 
+class Crop(unittest.TestCase):
+    def test_whole_picture_in_any_format(self):
+        def crop(name, shape, tags, margin=(0, 0)):
+            f = SimpleNamespace(path=Path(name), shape=shape, crop="LibRaw", margin=margin)
+            return rawio.crop_of(f, tags)
+
+        sony = {"DefaultCropOrigin": "32 20", "DefaultCropSize": "9504 6336"}
+        fuji = {"RawImageCropTopLeft": "13 12", "RawImageCroppedSize": "6240 4160"}
+        self.assertEqual(crop("a.ARW", (6376, 9568), sony), (20, 32, 6336, 9504))
+        self.assertEqual(crop("a.RAF", (4176, 6264), fuji, (6, 0)), (7, 12, 4160, 6240))
+        for name, shape, tags in (("a.ARW", (4000, 6000), sony), ("a.ARW", (6376, 9568), {}), ("a.dng", (6376, 9568), sony),
+                                  ("a.ARW", (6376, 9568), {**sony, "DefaultCropSize": "x"})):  # fmt: skip
+            self.assertEqual(crop(name, shape, tags), "LibRaw")
+
+
 class Strength(unittest.TestCase):
     def test_by_iso(self):
         s = pipeline.Settings()
         got = [round(pipeline.strength(s, i)[0], 2) for i in (0, 100, 200, 800, 3200, 51200)]
-        self.assertEqual(got, [0.8, 0.35, 0.35, 0.58, 0.74, 0.9])
+        self.assertEqual(got, [0.8, 0.35, 0.35, 0.58, 0.73, 0.8])
 
     def test_blend_ends(self):
         rng = np.random.default_rng(2)
@@ -56,6 +71,44 @@ class Strength(unittest.TestCase):
         np.testing.assert_allclose(pipeline.give_back(a.copy(), b - a, wb, 0, 0), b, atol=1e-5)
         full = pipeline.give_back(a.copy(), b - a, wb, 1, 1, np.ones((300, 9), np.float32))
         np.testing.assert_allclose((full * wb) @ sharpen.LUMA, (b * wb) @ sharpen.LUMA, atol=1e-5)
+
+    def test_outliers_do_not_return_as_specks(self):
+        out = np.full((600, 40, 3), 0.1, np.float32)
+        noise = np.random.default_rng(3).normal(0, 0.01, out.shape).astype(np.float32)
+        noise[500, 20] = 0.4
+        got = pipeline.give_back(out.copy(), noise, np.ones(3), 0.7, 1, None, lambda lum: np.full_like(lum, 0.0061)) - out
+        self.assertLess(np.abs(got).max(), 0.3 * 2.5 * 0.0061 + 1e-5)
+        self.assertAlmostEqual(got.std() / (0.3 * noise[:500] @ sharpen.LUMA).std(), 1, delta=0.05)
+
+    def test_highlights_lose_the_drift_but_not_gain_noise(self):
+        rng = np.random.default_rng(4)
+        true = np.full((900, 200, 3), 0.5, np.float32)
+        true[200:600] = 0.88
+        true[600:] = 1
+        clean = true * np.array([1, 0.97, 1.02], np.float32)  # the drift of a model
+        noisy = np.minimum(true + rng.normal(0, 0.02, true.shape).astype(np.float32), 1)
+        noisy[600:] = 1
+        got = pipeline.keep_highlights(clean.copy(), noisy)
+        np.testing.assert_array_equal(got[:150], clean[:150])
+        self.assertLess(np.abs(got[250:550].mean((0, 1)) - 0.88).max(), 0.004)
+        self.assertLess(got[250:550].std((0, 1)).max(), 0.004)
+        np.testing.assert_allclose(got[650:], 1, atol=1e-6)
+
+    def test_grey_beside_white_stays_grey(self):
+        rng = np.random.default_rng(5)
+        true = np.full((600, 700, 3), 0.4, np.float32)
+        true[:, :350] = 1
+        true[:, 350:370] = np.linspace(1, 0.4, 20, dtype=np.float32)[:, None]
+        true[:, 500:520] = 0.02
+        noisy = np.minimum(true + rng.normal(0, 0.02, true.shape).astype(np.float32), 1)
+        noisy[:, :350] = 1
+        clean = true.copy()
+        clean[..., 0] *= 1.2  # turns pink
+        got = pipeline.keep_highlights(clean.copy(), noisy)
+        grey = got[50:-50, 380:470]
+        self.assertLess(abs(grey[..., 0].mean() - 0.4), 0.004)
+        self.assertLess(grey.std((0, 1)).max(), 0.004)
+        np.testing.assert_allclose(got[50:-50, 505:515], clean[50:-50, 505:515], atol=1e-3)  # shadows are left alone
 
     def test_settings_are_checked(self):
         s = pipeline.Settings.of({"luma": 900, "threads": 999, "fremd": 1})
@@ -132,7 +185,7 @@ class Sharpen(unittest.TestCase):
         x = np.round(560 + 0.03 * y).astype(int) + np.arange(-12, 13)
         a = rgb[y, x, 1].mean(0)
         size, last = a.max() - a.min(), 1
-        for level, halo in (("soft", 0.02), ("standard", 0.03), ("strong", 0.04), ("hard", 0.05)):
+        for level, halo in (("soft", 0.03), ("standard", 0.045), ("strong", 0.06), ("hard", 0.09)):
             out = rgb.copy()
             sharpen.apply(f, out, (0, 0, 1200, 1200), level, "gain")
             b = out[y, x, 1].mean(0)
@@ -148,7 +201,7 @@ class Sharpen(unittest.TestCase):
 
     def test_noise_returns_to_texture_only(self):
         f = self.frame(0.8, 1e-4)
-        k, noise = sharpen._luma(f)
+        k, noise = sharpen.noise_of(f)
         lum = np.full((600, 600), 0.2, np.float32)
         weight = np.zeros((600, 600), np.float32)
         weight[:, 100:110] = 1  # an edge
@@ -216,6 +269,9 @@ class Lens(unittest.TestCase):
         self.assertAlmostEqual(math.log(part.gain[-1]) / math.log(s.gain[-1]), 0.7, places=2)
         self.assertLess(s.warp[0, 300], s.warp[1, 300])
         self.assertLess(s.warp[1, 300], s.warp[2, 300])
+        # half of what the camera describes: the models do the rest
+        self.assertAlmostEqual(s.warp[0, 300] / s.warp[1, 300] - 1, -640 / 2**21 / 2, delta=1e-6)
+        self.assertAlmostEqual(f.warp[0, 300] / f.warp[1, 300] - 1, 0.0001 / 2, delta=1e-6)
 
     def test_leaves_everything_else_alone(self):
         for tags in ({}, {"DistortionCorrParams": "0 0 0"}, {**self.SONY, "VignettingCorrParams": "16 x"},

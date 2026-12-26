@@ -9,7 +9,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import __version__, lens, native
+from . import __version__, lens, native, rawio
 
 BYTE, ASCII, SHORT, LONG, RATIONAL, UNDEFINED, SRATIONAL = 1, 2, 3, 4, 5, 7, 10
 ORIENTATION = {0: 1, 3: 3, 5: 8, 6: 6}
@@ -143,7 +143,7 @@ def _run(args):
 
 def read_tags(path):
     """Make, Model, ISO, lens and its correction data as the camera wrote them."""
-    r = _run(["-j", "-n", "-Make", "-Model", "-ISO", "-LensModel", *(f"-{t}" for t in lens.TAGS), str(path)])
+    r = _run(["-j", "-n", "-Make", "-Model", "-ISO", "-LensModel", *(f"-{t}" for t in lens.TAGS + rawio.CROP_TAGS), str(path)])
     if r is None or not r.stdout:
         return {}
     try:

@@ -14,6 +14,9 @@ STRIP = 128
 # Demosaicing and denoising tie the fine detail of red and blue to green, wherever the lens put
 # it; only what is coarser than this blur (sigma in pixels) still lies apart
 COARSE = 1.5
+# How much of the described colour shift is applied. The raw data holds all of it, but the models
+# pull red and blue about halfway onto green: with all of it, edges get the opposite fringe
+FRINGE = 0.5
 RADIUS = np.linspace(0, 1, 513)
 
 
@@ -95,6 +98,7 @@ def _sony(tags):
     if str(tags.get("VignettingCorrection")) not in ("0", "Off"):
         ev = ev * 0.7
     light = 2**ev
+    c = c * FRINGE
     warp = np.stack([dist * (1 + c[:n] / 2**21), dist, dist * (1 + c[n:] / 2**21)])
     return (np.arange(n) + 0.5) / (n - 1), warp, light
 
@@ -114,7 +118,7 @@ def _fuji(tags):
     # the last value of the newer files stands for the picture's extreme corner and can be missing
     red, blue = (np.interp(knots, ck, c[i : i + m]) for i in (1 + m, 1 + 2 * m))
     dist = 1 + d[n + 1 :] / 100
-    warp = np.stack([dist * (1 + red), dist, dist * (1 + blue)])
+    warp = np.stack([dist * (1 + red * FRINGE), dist, dist * (1 + blue * FRINGE)])
     k = 1.25 if str(tags.get("CropMode")) in ("2", "4") else 1.0
     # plain percent of light: so corrected, the raw matches the camera's JPEG
     return knots * k, warp, v[n + 1 :] / 100
