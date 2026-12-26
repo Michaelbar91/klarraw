@@ -70,7 +70,24 @@ Ziehen in einem Bild verschiebt alle gemeinsam.
 - **Rechnen auf** (Docker-Image): CPU, Grafikeinheit oder NPU für das Modell; Schärfen und alles Übrige
   rechnet immer die CPU. „Messen“ zeigt, was auf diesem Rechner am schnellsten ist. Das erste Ergebnis
   eines Geräts wird mit dem der CPU verglichen. Weicht es ab oder fällt das Gerät aus, rechnet die CPU
-  weiter, und beim Bild steht der Grund.
+  weiter, und beim Bild steht der Grund. **Max-Leistung** lässt NPU und CPU gemeinsam rechnen: Sie
+  teilen sich die Kacheln, und während die CPU ein Bild fertigstellt, entrauscht die NPU schon das
+  nächste. Das braucht mehr Arbeitsspeicher; reicht er nicht, laufen die Bilder nacheinander.
+
+## Ordner überwachen
+
+Unter „Überwachung“ einen Ordner wählen und einschalten. Neue RAW-Dateien darin und in allen
+Unterordnern verarbeitet KlarRaw dann von selbst, mit eigener Wahl unter „Rechnen auf“.
+
+- Die Ergebnisse liegen in einem Unterordner `KlarRaw` neben den Bildern, also in `Fotos_1/KlarRaw`,
+  `Fotos_2/KlarRaw` und so weiter. Mit eigenem Zielordner bleibt die Ordnerstruktur dort erhalten.
+- Verarbeitet wird, was nach dem Einschalten dazukommt; auf Wunsch auch, was schon da ist.
+- KlarRaw sieht alle 15 Sekunden nach und beginnt mit einem Bild, wenn es sich zwischen zwei Blicken
+  nicht mehr geändert hat, also vollständig kopiert ist. Bei sehr großen Ordnern wird seltener nachgesehen.
+- Modell, Stärke, Schärfe und Ausgabe gelten so, wie sie beim Einschalten eingestellt waren.
+- Die Überwachung bleibt nach einem Neustart an und holt nach, was inzwischen dazukam.
+- Umbenannte Ordner werden nicht noch einmal verarbeitet, vorhandene Ergebnisse nie überschrieben.
+- Ein von Hand gestarteter Stapel hat Vorrang.
 
 ## Grenzen dieser Testversion
 

@@ -12,12 +12,14 @@ import threading
 import time
 import traceback
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import asdict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import __version__, devices, dng, engines, models, native, pipeline, rawio, render
+from . import __version__, devices, dng, engines, models, native, pipeline, rawio, render, watch
 
 WEB = Path(__file__).with_name("web")
 COMPARE = 832  # side of the compared crop
@@ -55,6 +57,11 @@ def is_raw(p):
     return p.suffix.lower() in rawio.EXTENSIONS and not p.name.startswith(".")
 
 
+def new_raw(name):
+    """A RAW file that is not one of our own results, which are DNGs too."""
+    return is_raw(Path(name)) and not re.search(r"-KlarRaw(-\d+)?\.dng$", name, re.I)
+
+
 def raws_in(folder, recursive=False, skip=None):
     out = []
     for base, dirs, files in os.walk(folder):
@@ -64,8 +71,7 @@ def raws_in(folder, recursive=False, skip=None):
         out += [Path(base, n) for n in sorted(files, key=str.lower) if is_raw(Path(n))]
         if not recursive:
             break
-    # our own results are DNGs too
-    return [p for p in out if not re.search(r"-KlarRaw(-\d+)?\.dng$", p.name, re.I)]
+    return [p for p in out if new_raw(p.name)]
 
 
 def known_host(name):
@@ -124,52 +130,272 @@ class Batch:
             self.thread.start()
 
     def _run(self, files, src, out, settings, existing):
-        awake(True)
+        def jobs():
+            for path, item in zip(files, self.state["items"]):
+                yield path, out / path.relative_to(src).parent / f"{path.stem}-KlarRaw.dng", item
+
         try:
+            if WATCH.state["running"]:
+                self.state["message"] = "Wartet, bis die Überwachung ihr Bild fertig hat"
             with BUSY:
-                for path, item in zip(files, self.state["items"]):
-                    if self.stop.is_set():
-                        item["state"] = "abgebrochen"
-                        continue
-                    self._one(path, item, src, out, settings, existing)
+                self.state.update(message="", started=time.time())
+                with working():
+                    carry_out(jobs(), settings, self.stop.is_set, existing)
         finally:
-            awake(False)
-            _used[0] = time.monotonic()
-            self.state["running"] = False
             self.state["finished"] = time.time()
+            self.state["running"] = False
+            WATCH.wake.set()
 
-    def _one(self, path, item, src, out, settings, existing):
-        dst = out / path.relative_to(src).parent / f"{path.stem}-KlarRaw.dng"
-        if dst.exists():
-            if existing == "skip":
-                item.update(state="übersprungen", progress=1, note="Ergebnis gibt es schon")
-                return
-            if existing == "number":
-                n = 2
-                while dst.exists():
-                    dst = dst.with_name(f"{path.stem}-KlarRaw-{n}.dng")
-                    n += 1
-        item.update(state="läuft", started=time.time())
 
-        def progress(done, total):
-            item["progress"] = round(done / total * 0.95, 3)
+@contextmanager
+def working():
+    """Around a batch, with BUSY held."""
+    _frame.clear()
+    awake(True)
+    try:
+        yield
+    finally:
+        awake(False)
+        _used[0] = time.monotonic()
 
-        try:
-            r = pipeline.process(path, dst, settings, progress, self.stop.is_set)
+
+def carry_out(jobs, settings, stop, existing="skip", done=lambda path, item: None):
+    """Process (RAW file, result, item for the interface) one after the other; `done` hears of
+    every finished item. At full power the CPU finishes one picture while the next one is
+    already being denoised."""
+    pool = ThreadPoolExecutor(1) if settings.device == "max" else None
+    last, pixels, taken = None, 0, set()
+
+    def rest(begun, path, dst, item):
+        with told(path, item):
+            r = pipeline.finish(begun, path, dst, settings, stop)
             item.update(state="fertig", progress=1, out=str(dst), **r)
             notes = [r["problem"], r["warning"] and f"Metadaten nicht übernommen: {r['warning']}"]
             item["note"] = ". ".join(n for n in notes if n)
             if r["problem"]:
                 log(f"{path.name}: {r['problem']}")
-        except engines.Stopped:
-            item["state"] = "abgebrochen"
-        except rawio.Unsupported as e:
-            item.update(state="Fehler", note=str(e))
-        except MemoryError:
-            item.update(state="Fehler", note="Zu wenig Arbeitsspeicher für dieses Bild")
-        except Exception as e:
-            log(traceback.format_exc())
-            item.update(state="Fehler", note=str(e) or type(e).__name__)
+        done(path, item)
+
+    try:
+        for path, dst, item in jobs:
+            if stop():
+                item["state"] = "abgebrochen"
+                done(path, item)
+                continue
+            if existing == "skip" and (dst.exists() or dst in taken):
+                item.update(state="übersprungen", progress=1, note="Ergebnis gibt es schon")
+                done(path, item)
+                continue
+            n = 2
+            while dst in taken or existing == "number" and dst.exists():
+                dst = dst.with_name(f"{path.stem}-KlarRaw-{n}.dng")
+                n += 1
+            taken.add(dst)
+            if last and not room(pixels):
+                last.result()
+            item.update(state="läuft", started=time.time())
+            begun = None
+            with told(path, item):
+                begun = pipeline.begin(path, settings, lambda d, t, i=item: i.update(progress=round(d / t * 0.8, 3)), stop)
+            if last:
+                last.result()  # never more than two pictures in memory
+                last = None
+            if begun is None:
+                done(path, item)
+                continue
+            pixels = begun.clean.shape[0] * begun.clean.shape[1]
+            if pool:
+                last = pool.submit(rest, begun, path, dst, item)
+            else:
+                rest(begun, path, dst, item)
+            del begun
+    finally:
+        if pool:
+            pool.shutdown(wait=True)
+
+
+@contextmanager
+def told(path, item):
+    """What went wrong with a picture goes into its item. `again`: it is worth another try."""
+    try:
+        yield
+    except engines.Stopped:
+        item["state"] = "abgebrochen"
+    except rawio.Unsupported as e:
+        item.update(state="Fehler", note=str(e))
+    except MemoryError:
+        item.update(state="Fehler", note="Zu wenig Arbeitsspeicher für dieses Bild")
+    except OSError as e:  # full or missing drive, file still being written
+        log(traceback.format_exc())
+        item.update(state="Fehler", note=str(e) or type(e).__name__, again=True)
+    except Exception as e:
+        log(traceback.format_exc())
+        item.update(state="Fehler", note=str(e) or type(e).__name__)
+
+
+def room(pixels, folder="/sys/fs/cgroup"):
+    """Is there memory for a second picture of this size beside the first?"""
+    free = []
+    try:
+        free.append(int(re.search(r"MemAvailable:\s+(\d+)", Path("/proc/meminfo").read_text())[1]) * 1024)
+        limit = Path(folder, "memory.max").read_text().strip()
+        if limit != "max":
+            cache = int(re.search(r"^inactive_file (\d+)", Path(folder, "memory.stat").read_text(), re.M)[1])
+            free.append(int(limit) - int(Path(folder, "memory.current").read_text()) + cache)
+    except (OSError, TypeError, ValueError):
+        pass
+    return not free or min(free) > ROOM * pixels
+
+
+ROOM = 45  # bytes per pixel, see the memory taken by pipeline.begin
+
+
+class Watch:
+    """New pictures in a folder and the folders in it are processed by themselves."""
+
+    EVERY = 15  # seconds between two looks
+    AGAIN = 120  # until the next try after a full drive and the like
+    KEYS = ("on", "folder", "out", "device", "existing", "settings")
+
+    def __init__(self):
+        self.lock = threading.RLock()  # the ledger and its file
+        self.wake, self.stop = threading.Event(), threading.Event()
+        self.thread, self.ledger, self.version = None, None, 0
+        self.ready, self.later = [], {}  # to be done; and not before a certain time
+        self._took = 0  # seconds the last look needed
+        self.state = {
+            "on": False, "folder": "", "out": "", "device": "cpu", "existing": False, "settings": {},
+            "running": False, "items": [], "message": "", "looked": 0, "waiting": 0,
+        }  # fmt: skip
+
+    def file(self):
+        return models.data_dir() / "ueberwachung.json"
+
+    def _save(self):
+        known = self.ledger.known if self.ledger else {}
+        watch.write(self.file(), {**{k: self.state[k] for k in self.KEYS}, "known": known})
+        if self.ledger:
+            self.ledger.changed = False
+
+    def _ledger(self, known=None):
+        return watch.Ledger(self.state["folder"], self.state["out"], new_raw, known)
+
+    def resume(self):
+        """After a start of the program: go on where it was."""
+        d = watch.read(self.file())
+        self.state.update({k: d[k] for k in self.KEYS if k in d})
+        if self.state["on"]:
+            self.ledger = self._ledger(d.get("known"))
+            self._go()
+
+    def _go(self):
+        if not (self.thread and self.thread.is_alive()):
+            self.thread = threading.Thread(target=self._run, daemon=True)
+            self.thread.start()
+        self.wake.set()
+
+    def set(self, **new):
+        """Switch on, or change something while it is on."""
+        with self.lock:
+            fresh = not self.state["on"] or str(new["folder"]) != self.state["folder"] or not self.ledger
+            was = dict(self.state)
+            self.state.update(new, on=True, message="")
+            try:
+                ledger = self._ledger() if fresh else self.ledger
+                ledger.out = Path(new["out"]) if new["out"] else None
+                if new["existing"]:
+                    ledger.forget_baseline()
+                elif fresh:
+                    ledger.baseline()
+            except OSError:
+                self.state.update(was)
+                raise
+            if fresh:
+                self.state["items"] = []
+            self.ledger, self.ready, self.later = ledger, [], {}
+            self.version += 1
+            self.stop.clear()
+            self._save()
+        self._go()
+
+    def off(self):
+        with self.lock:
+            self.state.update(on=False, message="")
+            self.version += 1
+            self.stop.set()
+            self._save()
+        self.wake.set()
+
+    def _run(self):
+        pause = 0
+        while True:
+            self.wake.wait(pause)
+            self.wake.clear()
+            if self.state["on"]:
+                try:
+                    self._look()
+                    self.state["message"] = ""
+                    if self.ready and not BATCH.state["running"]:
+                        self._work()
+                except OSError as e:
+                    self.state["message"] = f"Der Ordner ist gerade nicht erreichbar: {e.strerror or e}"
+                except Exception as e:
+                    log(traceback.format_exc())
+                    self.state["message"] = f"Unerwarteter Fehler: {e}"
+            # a huge folder is not to be read all the time
+            pause = self._pause() if self.state["on"] else 3600
+
+    def _pause(self):
+        return max(self.EVERY, 10 * self._took)
+
+    def _look(self):
+        with self.lock:
+            t = time.monotonic()
+            self.ready = [p for p in self.ledger.look() if t >= self.later.get(p, 0)]
+            self._took = time.monotonic() - t
+            self.state["looked"] = time.time()
+            if self.ledger.changed:
+                self._save()
+
+    def _work(self):
+        if not BUSY.acquire(timeout=1):
+            return
+        try:
+            self.state["running"] = True
+            st = pipeline.Settings.of({**self.state["settings"], "device": self.state["device"]})
+            with working():
+                carry_out(self._jobs(self.version), st, self.stop.is_set, done=self._done)
+        finally:
+            self.state.update(running=False, waiting=0)
+            BUSY.release()
+
+    def _jobs(self, version):
+        """The new pictures, looking again now and then. Ends when there are none, when the
+        settings change, and for a batch someone has started."""
+        given, looked = set(), time.monotonic()
+        while self.state["on"] and version == self.version and not BATCH.state["running"]:
+            if time.monotonic() - looked > self._pause():
+                self._look()
+                looked = time.monotonic()
+            open_ = [p for p in self.ready if p not in given]
+            self.state["waiting"] = max(len(open_) - 1, 0)
+            path = open_[0] if open_ else None
+            if path is None:
+                return
+            given.add(path)
+            rel = path.relative_to(self.ledger.folder)
+            base = Path(self.state["out"]) / rel.parent if self.state["out"] else path.parent / "KlarRaw"
+            item = {"name": str(rel), "state": "wartet", "progress": 0, "at": time.time()}
+            self.state["items"] = [i for i in self.state["items"] if i["name"] != item["name"]][-199:] + [item]
+            yield path, base / f"{path.stem}-KlarRaw.dng", item
+
+    def _done(self, path, item):
+        with self.lock:
+            if item.get("again"):
+                self.later[path] = time.monotonic() + self.AGAIN
+            elif item["state"] != "abgebrochen" and self.ledger.folder in path.parents:
+                self.ledger.done(path, item["state"])
+                self._save()
 
 
 class Downloads:
@@ -197,6 +423,7 @@ class Downloads:
 
 BUSY = threading.Lock()  # one heavy computation at a time
 BATCH = Batch()
+WATCH = Watch()
 DOWNLOADS = Downloads()
 IMAGES = OrderedDict()  # finished JPEGs of the comparison
 _frame = {}
@@ -242,6 +469,8 @@ def turn(u, v, flip):
 
 
 def heavy():
+    if WATCH.state["running"]:
+        raise Refused("Die Überwachung rechnet gerade, bitte später noch einmal")
     if BATCH.state["running"] or not BUSY.acquire(timeout=0.2):
         raise Refused("Gerade wird gerechnet, bitte kurz warten")
     _used[0] = time.monotonic()
@@ -341,13 +570,8 @@ def api_files(q):
         {"name": str(p.relative_to(src)), "path": str(p), "mb": round(p.stat().st_size / 1e6)} for p in files]}  # fmt: skip
 
 
-def api_start(q):
-    src, out = _source(q)
-    st = pipeline.Settings.of(q.get("settings"))
-    files = raws_in(src, bool(q.get("recursive")), out)
-    if not files:
-        raise Refused("Keine RAW-Dateien in diesem Ordner")
-    need = ["okeinla", "greycard-best"] if st.model == "auto" else [st.model]
+def ready_to_go(settings, out):
+    need = ["okeinla", "greycard-best"] if settings.model == "auto" else [settings.model]
     missing = [m["name"] for m in models.status() if m["id"] in need and not m["ready"]]
     if missing:
         raise Refused("Bitte zuerst laden: " + ", ".join(missing))
@@ -358,8 +582,34 @@ def api_start(q):
         probe.unlink()
     except OSError as e:
         raise Refused(f"In den Zielordner kann nicht geschrieben werden: {out}") from e
+
+
+def api_watch(q):
+    """Switch the watch over a folder on, with these settings, or off."""
+    if not q.get("on"):
+        WATCH.off()
+        return {}
+    src = allowed(q["folder"])
+    if not src.is_dir():
+        raise Refused("Diesen Ordner gibt es nicht")
+    out = allowed(q["out"]) if q.get("out") else None
+    if out and (out == src or out in src.parents):
+        raise Refused("Der Zielordner darf nicht der überwachte Ordner oder ein Ordner darüber sein")
+    st = pipeline.Settings.of({**q.get("settings", {}), "device": q.get("device", "cpu")})
+    ready_to_go(st, out or src)
+    WATCH.set(folder=str(src), out=str(out or ""), device=st.device, existing=bool(q.get("existing")),
+              settings=asdict(st))  # fmt: skip
+    return {}
+
+
+def api_start(q):
+    src, out = _source(q)
+    st = pipeline.Settings.of(q.get("settings"))
+    files = raws_in(src, bool(q.get("recursive")), out)
+    if not files:
+        raise Refused("Keine RAW-Dateien in diesem Ordner")
+    ready_to_go(st, out)
     save(q)
-    _frame.clear()
     BATCH.start(files, src, out, st, q.get("existing", "skip"))
     return {"count": len(files), "out": str(out)}
 
@@ -370,7 +620,7 @@ def api_stop(q):
 
 
 def api_status(q):
-    return {"batch": BATCH.state, "now": time.time(), "doing": devices.doing, "downloads": DOWNLOADS.state}
+    return {"batch": BATCH.state, "now": time.time(), "doing": devices.doing, "watch": WATCH.state, "downloads": DOWNLOADS.state}
 
 
 def api_download(q):
@@ -435,6 +685,7 @@ def api_quit(q):
     if Handler.hosts is None:
         raise Refused("Der Server wird über den Container beendet")
     BATCH.stop.set()
+    WATCH.stop.set()
     threading.Timer(0.3, os._exit, (0,)).start()
     return {}
 
@@ -519,7 +770,7 @@ def quit_when_abandoned(minutes=5):
         while idle < minutes * 6:
             time.sleep(10)
             seen, Handler.seen = Handler.seen, False
-            busy = BATCH.state["running"] or any(d["running"] for d in DOWNLOADS.state.values())
+            busy = BATCH.state["running"] or WATCH.state["on"] or any(d["running"] for d in DOWNLOADS.state.values())
             idle = 0 if seen or busy else idle + 1
         os._exit(0)
 
@@ -549,8 +800,10 @@ def finish(*_):
 
     def end():
         BATCH.stop.set()
-        if BATCH.thread:
-            BATCH.thread.join(8)
+        WATCH.stop.set()  # still on for the next start
+        until = time.monotonic() + 8
+        while BUSY.locked() and time.monotonic() < until:
+            time.sleep(0.1)
         os._exit(0)
 
     threading.Thread(target=end, daemon=True).start()

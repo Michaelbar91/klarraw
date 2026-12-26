@@ -91,6 +91,15 @@ def run(frame, model, region=None, threads=0, progress=None, stop=lambda: False,
     return fn(frame, s, region, progress or (lambda d, t: None), stop)
 
 
+def _each(s, jobs):
+    """(key, feed) after (key, feed) -> (key, the network's result), in the same order."""
+    if hasattr(s, "stream"):
+        yield from s.stream(jobs)
+    else:
+        for key, feed in jobs:
+            yield key, s.run(None, feed)[0]
+
+
 def _origins(start, size, tile, phase, period):
     """Tile starts on the pattern's phase that cover [start, start + size)."""
     first = start - (start - phase) % period
@@ -163,33 +172,36 @@ def _greycard(f, s, region, progress, stop, tile, period, fold, prepare, vst):
     xs = _origins(x0, w, tile, f.phase[1], period)
     n = f.cfa.shape[0]
     cfa = np.roll(f.cfa, (-((ys[0] - MARGIN) % n), -((xs[0] - MARGIN) % n)), (0, 1))
-    done = 0
-    for oy in ys:
-        for ox in xs:
-            if stop():
-                raise Stopped
-            iy = fold(oy - MARGIN + np.arange(side), 0)
-            ix = fold(ox - MARGIN + np.arange(side), 1)
-            # nothing below black: the network was trained on samples cut there
-            raw = f.x[np.ix_(iy, ix)]
-            rgb = s.run(["rgb"], prepare(np.maximum(raw, 0.0)))[0][0]
-            if not np.isfinite(rgb).all():
-                raise RuntimeError("Das Modell lieferte ungültige Werte")
-            # that cut, and heavy noise, tint the dark areas
-            v = [vst[c].inverse_clean(rgb[c]) for c in range(3)]
-            drift = _Drift(v)
-            a0, a1 = max(oy, y0), min(oy + tile, y0 + h)
-            b0, b1 = max(ox, x0), min(ox + tile, x0 + w)
-            cut = (
-                slice(a0 - oy + MARGIN, a1 - oy + MARGIN),
-                slice(b0 - ox + MARGIN, b1 - ox + MARGIN),
-            )
-            for c in range(3):
-                at = [np.s_[i::n, j::n] for i in range(n) for j in range(n) if cfa[i, j] == c]
-                field = drift([(raw[q], v[c][q], q) for q in at])
-                out[a0 - y0 : a1 - y0, b0 - x0 : b1 - x0, c] = (v[c] + field)[cut]
-            done += 1
-            progress(done, len(ys) * len(xs))
+
+    def jobs():
+        for oy in ys:
+            for ox in xs:
+                if stop():
+                    raise Stopped
+                iy = fold(oy - MARGIN + np.arange(side), 0)
+                ix = fold(ox - MARGIN + np.arange(side), 1)
+                raw = f.x[np.ix_(iy, ix)]
+                # nothing below black: the network was trained on samples cut there
+                yield (oy, ox, raw), prepare(np.maximum(raw, 0.0))
+
+    for done, ((oy, ox, raw), rgb) in enumerate(_each(s, jobs()), 1):
+        rgb = rgb[0]
+        if not np.isfinite(rgb).all():
+            raise RuntimeError("Das Modell lieferte ungültige Werte")
+        # that cut, and heavy noise, tint the dark areas
+        v = [vst[c].inverse_clean(rgb[c]) for c in range(3)]
+        drift = _Drift(v)
+        a0, a1 = max(oy, y0), min(oy + tile, y0 + h)
+        b0, b1 = max(ox, x0), min(ox + tile, x0 + w)
+        cut = (
+            slice(a0 - oy + MARGIN, a1 - oy + MARGIN),
+            slice(b0 - ox + MARGIN, b1 - ox + MARGIN),
+        )
+        for c in range(3):
+            at = [np.s_[i::n, j::n] for i in range(n) for j in range(n) if cfa[i, j] == c]
+            field = drift([(raw[q], v[c][q], q) for q in at])
+            out[a0 - y0 : a1 - y0, b0 - x0 : b1 - x0, c] = (v[c] + field)[cut]
+        progress(done, len(ys) * len(xs))
     return out
 
 
@@ -334,33 +346,38 @@ def _gain_bayer(f, s, region, progress, stop):
     ys, xs = _starts(ph, T, STEP), _starts(pw, T, STEP)
     wy, wx = _weights(ys, T, ph), _weights(xs, T, pw)
     acc = np.zeros((2 * ph, 2 * pw, 3), np.float32)
-    done, last = 0, None
-    for yi, y in enumerate(ys):
-        for xi, x in enumerate(xs):
-            if stop():
-                raise Stopped
-            t = src[:, y : y + T, x : x + T]
-            th, tw = t.shape[1:]
-            inp = np.pad(t, ((0, 0), (0, T - th), (0, T - tw)), "reflect") if t.shape[1:] != (T, T) else t
-            rgb = s.run(None, {name: np.ascontiguousarray(inp[None])})[0][0][:, : 2 * th, : 2 * tw]
-            # both greens share one offset
-            fit = _fit(
-                [t[0], np.stack([t[1], t[2]]), t[3]],
-                [rgb[0, ::2, ::2], np.stack([rgb[1, ::2, 1::2], rgb[1, 1::2, ::2]]), rgb[2, 1::2, 1::2]],
-            ) or last  # fmt: skip
-            last = fit
-            wt = wy[yi][:th].repeat(2)[:, None] * wx[xi][:tw].repeat(2)
-            dst = acc[2 * y : 2 * (y + th), 2 * x : 2 * (x + tw)]
-            if not fit:  # all clipped
-                dst += wt[..., None]
-            else:
-                v = [rgb[c] * np.float32(fit[0]) + np.float32(fit[1][c]) for c in range(3)]
-                drift = _Drift(v)
-                for c in range(3):
-                    at = [(p, np.s_[i::2, j::2]) for p, i, j in SITES[c]]
-                    dst[..., c] += (v[c] + drift([(t[p], v[c][q], q) for p, q in at])) * wt
-            done += 1
-            progress(done, len(ys) * len(xs))
+
+    def jobs():
+        for yi, y in enumerate(ys):
+            for xi, x in enumerate(xs):
+                if stop():
+                    raise Stopped
+                t = src[:, y : y + T, x : x + T]
+                gap = (0, T - t.shape[1]), (0, T - t.shape[2])
+                inp = np.pad(t, ((0, 0), *gap), "reflect") if t.shape[1:] != (T, T) else t
+                yield (yi, y, xi, x, t), {name: np.ascontiguousarray(inp[None])}
+
+    last = None
+    for done, ((yi, y, xi, x, t), rgb) in enumerate(_each(s, jobs()), 1):
+        th, tw = t.shape[1:]
+        rgb = rgb[0][:, : 2 * th, : 2 * tw]
+        # both greens share one offset
+        fit = _fit(
+            [t[0], np.stack([t[1], t[2]]), t[3]],
+            [rgb[0, ::2, ::2], np.stack([rgb[1, ::2, 1::2], rgb[1, 1::2, ::2]]), rgb[2, 1::2, 1::2]],
+        ) or last  # fmt: skip
+        last = fit
+        wt = wy[yi][:th].repeat(2)[:, None] * wx[xi][:tw].repeat(2)
+        dst = acc[2 * y : 2 * (y + th), 2 * x : 2 * (x + tw)]
+        if not fit:  # all clipped
+            dst += wt[..., None]
+        else:
+            v = [rgb[c] * np.float32(fit[0]) + np.float32(fit[1][c]) for c in range(3)]
+            drift = _Drift(v)
+            for c in range(3):
+                at = [(p, np.s_[i::2, j::2]) for p, i, j in SITES[c]]
+                dst[..., c] += (v[c] + drift([(t[p], v[c][q], q) for p, q in at])) * wt
+        progress(done, len(ys) * len(xs))
     if not np.isfinite(acc).all():
         raise RuntimeError("Das Modell lieferte ungültige Werte")
     return _place(acc, ty, tx, region)
@@ -380,31 +397,35 @@ def _gain_linear(f, s, region, progress, stop):
     ys, xs = _starts(lin.shape[0], T, STEP), _starts(lin.shape[1], T, STEP)
     wy, wx = _weights(ys, T, lin.shape[0]), _weights(xs, T, lin.shape[1])
     acc = np.zeros_like(lin)
-    done, last = 0, None
-    for yi, y in enumerate(ys):
-        for xi, x in enumerate(xs):
-            if stop():
-                raise Stopped
-            t = lin[y : y + T, x : x + T]
-            th, tw = t.shape[:2]
-            inp = np.pad(t, ((0, T - th), (0, T - tw), (0, 0)), "reflect") if t.shape[:2] != (T, T) else t
-            rgb = s.run(None, {name: np.ascontiguousarray(inp.transpose(2, 0, 1)[None])})[0][0]
-            rgb = rgb[:, :th, :tw]
-            top = cam[y : y + T, x : x + T].max(2)
-            hide = np.where(top < 0.98, 0.0, 9.0).astype(np.float32)
-            fit = _fit([t[..., c] + hide for c in range(3)], list(rgb), clip=4.0) or last
-            last = fit
-            wt = wy[yi][:th, None] * wx[xi][:tw]
-            dst = acc[y : y + th, x : x + tw]
-            if not fit:
-                dst += t * wt[..., None]
-            else:
-                v = [rgb[c] * np.float32(fit[0]) + np.float32(fit[1][c]) for c in range(3)]
-                drift = _Drift(v)
-                for c in range(3):
-                    dst[..., c] += (v[c] + drift([(t[..., c] + hide, v[c], np.s_[:, :])], 4.0)) * wt
-            done += 1
-            progress(done, len(ys) * len(xs))
+
+    def jobs():
+        for yi, y in enumerate(ys):
+            for xi, x in enumerate(xs):
+                if stop():
+                    raise Stopped
+                t = lin[y : y + T, x : x + T]
+                gap = (0, T - t.shape[0]), (0, T - t.shape[1]), (0, 0)
+                inp = np.pad(t, gap, "reflect") if t.shape[:2] != (T, T) else t
+                yield (yi, y, xi, x, t), {name: np.ascontiguousarray(inp.transpose(2, 0, 1)[None])}
+
+    last = None
+    for done, ((yi, y, xi, x, t), rgb) in enumerate(_each(s, jobs()), 1):
+        th, tw = t.shape[:2]
+        rgb = rgb[0][:, :th, :tw]
+        top = cam[y : y + T, x : x + T].max(2)
+        hide = np.where(top < 0.98, 0.0, 9.0).astype(np.float32)
+        fit = _fit([t[..., c] + hide for c in range(3)], list(rgb), clip=4.0) or last
+        last = fit
+        wt = wy[yi][:th, None] * wx[xi][:tw]
+        dst = acc[y : y + th, x : x + tw]
+        if not fit:
+            dst += t * wt[..., None]
+        else:
+            v = [rgb[c] * np.float32(fit[0]) + np.float32(fit[1][c]) for c in range(3)]
+            drift = _Drift(v)
+            for c in range(3):
+                dst[..., c] += (v[c] + drift([(t[..., c] + hide, v[c], np.s_[:, :])], 4.0)) * wt
+        progress(done, len(ys) * len(xs))
     if not np.isfinite(acc).all():
         raise RuntimeError("Das Modell lieferte ungültige Werte")
     return _place(acc @ back.T, a, b, region)

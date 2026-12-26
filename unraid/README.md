@@ -29,6 +29,8 @@ Das Gerät muss einmal an den Container durchgereicht werden:
 3. Config Type **Device**, Name `NPU`, Value `/dev/accel/accel0`, **Add**. Für die Grafikeinheit ebenso mit `/dev/dri`.
 4. **Apply**. In KlarRaw unter „Rechnen auf“ das Gerät wählen und mit „Messen“ vergleichen.
 
+**Max-Leistung** nutzt NPU und CPU gemeinsam. Es lohnt sich vor allem bei mehreren Bildern hintereinander.
+
 Beim ersten Mal übersetzt KlarRaw das Modell für das Gerät. Das Ergebnis liegt danach unter `/daten/geraete`.
 
 ## Updates
@@ -43,6 +45,10 @@ Zurück auf eine ältere Fassung: im Container bei Repository `latest` durch ein
 ## Gut zu wissen
 
 - **Der Stapel läuft auf dem Server.** Browser oder Rechner dürfen zu, später zeigt die Seite den Stand.
+- **Ordner überwachen**: Unter „Überwachung“ zum Beispiel `/bilder` wählen, dann werden neue Bilder in
+  `Fotos_1`, `Fotos_2` und allen weiteren Unterordnern von selbst verarbeitet. KlarRaw liest dafür alle
+  15 Sekunden die Ordnerliste. Liegen die Bilder auf Festplatten, kann das deren Ruhezustand verhindern;
+  auf dem Cache (SSD) spielt es keine Rolle.
 - **Ergebnisse** liegen im Unterordner `KlarRaw` neben den RAWs, oder unter „Ausgabe“, wenn dort ein
   Ordner eingetragen und im Programm als Zielordner gewählt ist. Sie gehören nobody:users wie andere
   Dateien auf Freigaben. Originale werden nie geändert; wer sicher gehen will, setzt „Bilder“ auf nur

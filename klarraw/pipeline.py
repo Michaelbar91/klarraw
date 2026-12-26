@@ -161,11 +161,13 @@ def keep_highlights(clean, noisy):
     return clean
 
 
-def denoise(frame, settings, region=None, progress=None, stop=lambda: False):
-    """Denoised and sharpened -> (camera RGB of the region, model id, luma strength)."""
+def denoise(frame, settings, region=None, progress=None, stop=lambda: False, clean=None):
+    """Denoised and sharpened -> (camera RGB of the region, model id, luma strength). `clean`:
+    what the network has made of the frame already."""
     mid = models.pick(settings.model, frame.kind)
     engine = models.MODELS[mid]["engine"]
-    clean = engines.run(frame, mid, region, settings.threads, progress, stop, settings.device)
+    if clean is None:
+        clean = engines.run(frame, mid, region, settings.threads, progress, stop, settings.device)
     luma, chroma = strength(settings, frame.iso)
     region = region or (0, 0, *frame.shape)
     y, x, h, w = region
@@ -192,7 +194,7 @@ def darkest(frame):
     return (a + math.sqrt(a * a + 4 * b)) / 2
 
 
-def develop(frame, settings, view=None, original=False, progress=None, stop=lambda: False):
+def develop(frame, settings, view=None, original=False, progress=None, stop=lambda: False, clean=None):
     """The finished picture, or its cut-out `view` (y, x, h, w within the crop); `original`:
     the same without denoising -> (camera RGB, model id, luma strength)."""
     y0, x0, h, w = frame.crop
@@ -204,7 +206,7 @@ def develop(frame, settings, view=None, original=False, progress=None, stop=lamb
     if original:
         rgb, mid, luma = frame.demosaic(True)[y0 + y : y0 + y + sh, x0 + x : x0 + x + sw], None, 0
     else:
-        rgb, mid, luma = denoise(frame, settings, region, progress, stop)
+        rgb, mid, luma = denoise(frame, settings, region, progress, stop, clean)
         if full:
             rgb = rgb[y0 + y : y0 + y + sh, x0 + x : x0 + x + sw]
     return fix.apply(rgb, (y, x), view, darkest(frame), frame.wb) if fix else rgb, mid, luma
@@ -225,13 +227,53 @@ def load(path, settings):
     return f
 
 
+@dataclass
+class Begun:
+    """A picture after the network's part of the work."""
+
+    frame: rawio.Frame
+    clean: np.ndarray
+    device: str
+    problem: str
+    seconds: float
+    stamp: tuple  # of the RAW file, to notice that it was still being written
+
+
+def _stamp(path):
+    s = path.stat()
+    return s.st_size, s.st_mtime_ns
+
+
+def begin(src, settings, progress=None, stop=lambda: False):
+    """The first half of `process`: load, and run the network."""
+    t0, src = time.time(), Path(src)
+    stamp = _stamp(src)
+    f = load(src, settings)
+    mid = models.pick(settings.model, f.kind)
+    clean = engines.run(f, mid, None, settings.threads, progress, stop, settings.device)
+    return Begun(f, clean, *engines.outcome(), time.time() - t0, stamp)
+
+
+def finish(begun, src, dst, settings, stop=lambda: False):
+    """The second half, on the CPU: sharpen, correct the lens, write."""
+    with devices.engaged():
+        return _finish(begun, Path(src), Path(dst), settings, stop)
+
+
 def process(src, dst, settings, progress=None, stop=lambda: False):
     """Denoise `src` into the DNG `dst`; the file appears only when it is complete."""
+    return finish(begin(src, settings, progress, stop), src, dst, settings, stop)
+
+
+class StillWritten(OSError):
+    pass
+
+
+def _finish(begun, src, dst, settings, stop):
     t0 = time.time()
-    src, dst = Path(src), Path(dst)
-    f = load(src, settings)
-    rgb, mid, luma = develop(f, settings, None, progress=progress, stop=stop)
-    device, problem = engines.outcome()
+    f, clean, begun.clean = begun.frame, begun.clean, None
+    rgb, mid, luma = develop(f, settings, None, stop=stop, clean=clean)
+    del clean
     h, w = rgb.shape[:2]
     k = max(1, max(h, w) // 1600)
     thumb = rgb[: h // k * k, : w // k * k].reshape(h // k, k, w // k, k, 3).mean((1, 3))
@@ -250,11 +292,13 @@ def process(src, dst, settings, progress=None, stop=lambda: False):
         warning = dng.copy_exif(src, part)
         if stop():
             raise engines.Stopped
+        if _stamp(src) != begun.stamp:
+            raise StillWritten("Die Datei wurde währenddessen noch geändert")
         part.replace(dst)
     finally:
         part.unlink(missing_ok=True)
     if settings.jpeg:
         full = np.vstack([render.srgb8(f, rgb[i : i + 512], gain) for i in range(0, h, 512)])
         dst.with_suffix(".jpg").write_bytes(render.encode(render.upright(full, f.flip)))
-    return {"seconds": round(time.time() - t0, 1), "model": mid, "luma": luma,
-            "warning": warning, "device": device, "problem": problem, "mb": round(dst.stat().st_size / 1e6)}  # fmt: skip
+    return {"seconds": round(begun.seconds + time.time() - t0, 1), "model": mid, "luma": luma,
+            "warning": warning, "device": begun.device, "problem": begun.problem, "mb": round(dst.stat().st_size / 1e6)}  # fmt: skip

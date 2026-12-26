@@ -92,6 +92,7 @@ def main():
     if not local:
         signal.signal(signal.SIGTERM, server.finish)
         server.free_when_idle()
+    server.WATCH.resume()
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

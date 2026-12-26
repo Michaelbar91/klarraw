@@ -12,6 +12,7 @@
   <h1>KlarRaw</h1>
   <nav role="tablist">
     <button role="tab" id="tab-batch" aria-controls="view-batch" aria-selected="true">Stapel</button>
+    <button role="tab" id="tab-watch" aria-controls="view-watch" aria-selected="false">Überwachung</button>
     <button role="tab" id="tab-compare" aria-controls="view-compare" aria-selected="false">Vergleich</button>
     <button role="tab" id="tab-models" aria-controls="view-models" aria-selected="false">Modelle</button>
   </nav>
@@ -71,6 +72,21 @@
       </div>
       <progress id="total" max="1" value="0" hidden></progress>
       <div id="list"></div>
+    </section>
+    <section id="view-watch" role="tabpanel" aria-labelledby="tab-watch" hidden>
+      <div class="narrow">
+        <p class="hint">Neue RAW-Dateien in diesem Ordner und allen Unterordnern werden von selbst verarbeitet, sobald sie vollständig kopiert sind.</p>
+        <label for="wfolder">Überwachter Ordner</label>
+        <div class="row"><input id="wfolder" spellcheck="false" placeholder="Pfad einfügen oder wählen"><button type="button" data-browse="wfolder">Wählen</button></div>
+        <label for="wout">Zielordner</label>
+        <div class="row"><input id="wout" spellcheck="false" placeholder="Unterordner KlarRaw, jeweils neben den Bildern"><button type="button" data-browse="wout">Wählen</button></div>
+        <div id="wdevice-row" hidden><label for="wdevice">Rechnen auf</label><select id="wdevice"></select></div>
+        <label class="check"><input type="checkbox" id="wexisting"> Auch die Bilder verarbeiten, die jetzt schon da sind</label>
+        <p class="hint">Modell, Stärke, Schärfe und Ausgabe gelten so, wie sie beim Einschalten links stehen.</p>
+      </div>
+      <div class="row" id="wbar"><button type="button" id="won" class="primary">Einschalten</button><button type="button" id="woff" hidden>Ausschalten</button><span id="wstate" role="status"></span></div>
+      <p class="hint" id="wactive"></p>
+      <div id="wlist"></div>
     </section>
     <section id="view-compare" role="tabpanel" aria-labelledby="tab-compare" hidden>
       <div class="row pick"><label for="cfile">Bild</label><select id="cfile"></select><button type="button" id="compare" class="primary" disabled>Vergleichen</button></div>

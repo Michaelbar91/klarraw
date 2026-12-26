@@ -8,6 +8,8 @@ import os
 import re
 import threading
 import time
+from collections import deque
+from contextlib import contextmanager
 from pathlib import Path
 
 import numpy as np
@@ -19,7 +21,7 @@ try:
 except ImportError:
     ov = None
 
-NAMES = {"cpu": "CPU", "gpu": "Grafikeinheit", "npu": "NPU"}
+NAMES = {"cpu": "CPU", "gpu": "Grafikeinheit", "npu": "NPU", "max": "Max-Leistung (NPU + CPU)"}
 NODES = {"gpu": ("/dev/dri", "renderD*"), "npu": ("/dev/accel", "accel*")}
 # error against the CPU, relative to the spread of the test tile's values
 TOLERANCE = 0.02
@@ -27,6 +29,20 @@ TOLERANCE = 0.02
 _core = None
 _lock = threading.Lock()
 doing = ""  # what takes long at the moment, for the interface
+_engaged = 0  # pictures the CPU is finishing right now
+
+
+@contextmanager
+def engaged():
+    """While this lasts the CPU has work of its own and does not take tiles beside the NPU."""
+    global _engaged
+    with _lock:
+        _engaged += 1
+    try:
+        yield
+    finally:
+        with _lock:
+            _engaged -= 1
 
 
 def core():
@@ -78,7 +94,7 @@ def available():
     if ov is None:
         return [{"id": "cpu", "name": NAMES["cpu"], "ok": True, "note": ""}]
     out = []
-    for d in NAMES:
+    for d in ("cpu", "gpu", "npu"):
         ok, note = d == "cpu", ""
         try:
             there = core().get_property(d.upper(), "AVAILABLE_DEVICES")
@@ -90,6 +106,9 @@ def available():
             why = _missing(d)
             note = why if not note or "nicht" in why[:40] else f"{why}: {note}"
         out.append({"id": d, "name": NAMES[d], "ok": ok, "note": note})
+    ok = out[-1]["ok"]
+    note = "NPU und CPU teilen sich die Kacheln, und das nächste Bild beginnt schon, während die CPU das vorige fertigstellt" if ok else ""
+    out.append({"id": "max", "name": NAMES["max"], "ok": ok, "note": note})
     return out
 
 
@@ -98,13 +117,19 @@ class _Input:
         self.name = name
 
 
+class _Tile:
+    def __init__(self, key, x):
+        self.key, self.x, self.out, self.error, self.done = key, x, None, None, threading.Event()
+
+
 class Session:
-    """What the engines need of onnxruntime's InferenceSession, on any of the devices."""
+    """What the engines need of onnxruntime's InferenceSession, on any of the devices. `max` is
+    the NPU with the CPU beside it."""
 
     def __init__(self, weights, device="cpu", threads=0):
         self.weights, self.device, self.threads = weights, device, threads
         self.problem = ""
-        self._made = {}
+        self._made, self._cpu, self._cpu_lock = {}, {}, threading.Lock()
         self._name = core().read_model(weights).inputs[0].get_any_name()
 
     def get_inputs(self):
@@ -126,13 +151,16 @@ class Session:
     def _prove(self, x):
         """Translate for the device and hold a first result against the CPU's."""
         global doing
-        doing = f"Modell wird für die {NAMES[self.device]} vorbereitet, beim ersten Mal kann das eine Weile dauern"
+        device = "npu" if self.device == "max" else self.device
+        doing = f"Modell wird für die {NAMES[device]} vorbereitet, beim ersten Mal kann das eine Weile dauern"
         try:
             test = structured(x)
-            want = self._make("cpu", x.shape)(test)
+            want = self._on_cpu(test)
+            if self.device != "max":
+                self._cpu = {}  # not needed again
             # half precision first, it is faster; the NPU has nothing else
-            for full in (False, True) if self.device == "gpu" else (False,):
-                run = self._make(self.device, x.shape, full)
+            for full in (False, True) if device == "gpu" else (False,):
+                run = self._make(device, x.shape, full)
                 off = float(np.sqrt(np.mean((run(test) - want) ** 2)) / max(float(want.std()), 1e-9))
                 if off < TOLERANCE:
                     return run
@@ -140,22 +168,90 @@ class Session:
         finally:
             doing = ""
 
-    def run(self, _names, feed):
-        x = np.ascontiguousarray(feed[self._name])
+    def _on_cpu(self, x):
+        with self._cpu_lock:  # a request takes one tile at a time
+            if x.shape not in self._cpu:
+                self._cpu[x.shape] = self._make("cpu", x.shape)
+            return self._cpu[x.shape](x)
+
+    def _on_device(self, x):
         if self.device != "cpu":
             try:
                 if x.shape not in self._made:
                     self._made[x.shape] = self._prove(x)
                 out = self._made[x.shape](x)
                 if np.isfinite(out).all():
-                    return [out]
+                    return out
                 raise RuntimeError("Das Gerät lieferte ungültige Werte")
             except Exception as e:  # noqa: BLE001
-                self.problem = f"{NAMES[self.device]} ging nicht, die CPU hat gerechnet: {short(e)}"
+                name = NAMES["npu" if self.device == "max" else self.device]
+                self.problem = f"{name} ging nicht, die CPU hat gerechnet: {short(e)}"
                 self.device, self._made = "cpu", {}
-        if x.shape not in self._made:
-            self._made[x.shape] = self._make("cpu", x.shape)
-        return [self._made[x.shape](x)]
+        return self._on_cpu(x)
+
+    def run(self, _names, feed):
+        return [self._on_device(np.ascontiguousarray(feed[self._name]))]
+
+    def stream(self, jobs):
+        """(key, feed) after (key, feed) -> (key, result), in the same order. The device works
+        ahead while the caller deals with the last result; with `max` the CPU takes tiles, too."""
+        jobs = ((key, np.ascontiguousarray(feed[self._name])) for key, feed in jobs)
+        for key, x in jobs:  # the first alone: the device proves itself on it
+            yield key, self._on_device(x)
+            if self.device != "cpu":
+                break
+        else:
+            return
+        both = self.device == "max"
+        change, waiting, closing = threading.Condition(), deque(), False
+
+        def take(helper):
+            with change:
+                while True:
+                    if waiting and not (helper and _engaged):
+                        return waiting.popleft()
+                    if closing:
+                        return None
+                    change.wait(0.05 if helper and waiting else None)
+
+        def work(helper):
+            while tile := take(helper):
+                try:
+                    tile.out = self._on_cpu(tile.x) if helper else self._on_device(tile.x)
+                except BaseException as e:  # noqa: BLE001 - raised again where the result is awaited
+                    tile.error = e
+                tile.x = None
+                tile.done.set()
+
+        hands = [threading.Thread(target=work, args=(h,), daemon=True) for h in ((False, True) if both else (False,))]
+        for t in hands:
+            t.start()
+        order, more = deque(), True
+        try:
+            while True:
+                while more and len(order) < (6 if both else 3):
+                    job = next(jobs, None)
+                    if job is None:
+                        more = False
+                        break
+                    order.append(_Tile(*job))
+                    with change:
+                        waiting.append(order[-1])
+                        change.notify_all()
+                if not order:
+                    return
+                tile = order.popleft()
+                tile.done.wait()
+                if tile.error:
+                    raise tile.error
+                yield tile.key, tile.out
+        finally:
+            with change:
+                closing = True
+                waiting.clear()
+                change.notify_all()
+            for t in hands:
+                t.join()
 
 
 def measure(weights, shape, device, threads=0, seconds=4.0):
@@ -163,10 +259,17 @@ def measure(weights, shape, device, threads=0, seconds=4.0):
     x = np.random.default_rng(1).normal(0.2, 0.03, shape).astype(np.float32)
     s = Session(weights, device, threads)
     feed = {s.get_inputs()[0].name: x}
-    s.run(None, feed)
-    times, end = [], time.monotonic() + seconds
-    while not s.problem and (len(times) < 3 or time.monotonic() < end):
-        t = time.monotonic()
-        s.run(None, feed)
-        times.append(time.monotonic() - t)
-    return {"seconds": round(float(np.median(times)), 3) if times else None, "problem": s.problem}
+    marks, end = [], [0.0]
+
+    def tiles():
+        while not marks or len(marks) < 6 or time.monotonic() < end[0]:
+            yield None, feed
+
+    for _ in s.stream(tiles()):
+        marks.append(time.monotonic())
+        end[0] = end[0] or marks[0] + seconds
+        if s.problem:
+            break
+    # the first tile holds the preparation, the second and third fill the pipe
+    per = (marks[-1] - marks[2]) / (len(marks) - 3) if len(marks) > 3 and not s.problem else None
+    return {"seconds": per and round(per, 3), "problem": s.problem}

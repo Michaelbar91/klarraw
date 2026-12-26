@@ -1,7 +1,7 @@
 "use strict";
 const $ = (id) => document.getElementById(id);
 const token = document.querySelector("meta[name=token]").content;
-let init, files = [], outDir = "", models = [], devices = [], preview = null, spot = [0.5, 0.5], running = false, listKey = "", comparing = 0;
+let init, files = [], outDir = "", models = [], devices = [], preview = null, spot = [0.5, 0.5], running = false, listKey = "", watchKey = "", comparing = 0;
 
 async function call(name, data = {}) {
   let r;
@@ -31,15 +31,18 @@ function paint() {
 }
 
 // ---- where to compute
-async function loadDevices(wanted) {
+async function loadDevices(wanted, watchDevice) {
   devices = (await call("devices")).devices;
   $("device").replaceChildren(...devices.map((d) => el("option", { value: d.id, textContent: d.ok ? d.name : d.name + " (nicht verfügbar)", disabled: !d.ok })));
-  const ok = devices.find((d) => d.id === wanted && d.ok);
-  $("device").value = ok ? wanted : "cpu"; $("device-row").hidden = devices.length < 2; drawDevice();
+  $("wdevice").replaceChildren(...[...$("device").options].map((o) => o.cloneNode(true)));
+  for (const [id, w] of [["device", wanted], ["wdevice", watchDevice]]) {
+    $(id).value = devices.some((d) => d.id === w && d.ok) ? w : "cpu"; $(id + "-row").hidden = devices.length < 2;
+  }
+  drawDevice();
 }
 function drawDevice() {
   const d = devices.find((d) => d.id === $("device").value), off = devices.filter((d) => !d.ok);
-  $("device-note").textContent = [d && d.note, ...off.map((o) => `${o.name}: ${o.note}`)].filter(Boolean).join(" · ");
+  $("device-note").textContent = [d && d.note, ...off.filter((o) => o.note).map((o) => `${o.name}: ${o.note}`)].filter(Boolean).join(" · ");
 }
 $("device").onchange = drawDevice;
 $("measure").onclick = guard(async () => {
@@ -55,14 +58,15 @@ $("measure").onclick = guard(async () => {
   } finally { $("measure").disabled = false; }
 });
 
+const TABS = ["batch", "watch", "compare", "models"];
 function tab(name) {
-  for (const t of ["batch", "compare", "models"]) {
+  for (const t of TABS) {
     $("view-" + t).hidden = t !== name;
     $("tab-" + t).setAttribute("aria-selected", t === name);
   }
   if (name === "compare" && files.length && !preview) guard(loadPreview)();
 }
-for (const t of ["batch", "compare", "models"]) $("tab-" + t).onclick = () => tab(t);
+for (const t of TABS) $("tab-" + t).onclick = () => tab(t);
 
 // ---- folder and list
 let scanNo = 0;
@@ -106,32 +110,58 @@ async function poll() {
   const s = await call("status"), b = s.batch, was = running;
   running = b.running;
   downloads(s.downloads); $("doing").textContent = s.doing; $("doing").hidden = !s.doing;
+  drawWatch(s.watch, s.now);
   if (!b.items.length || (!running && !was)) return;
   const done = b.items.reduce((a, i) => a + (["wartet", "läuft"].includes(i.state) ? i.progress : 1), 0);
   const count = (st) => b.items.filter((i) => i.state === st).length;
   $("go").hidden = running; $("stop").hidden = !running; if (!running) $("stop").disabled = false;
   $("total").hidden = !running; $("total").value = done / b.items.length;
   $("show").hidden = !init.local || !count("fertig"); $("show").dataset.path = b.out;
-  // time left from finished files alone; skipped ones cost nothing
-  const real = b.items.filter((i) => i.seconds), open = b.items.filter((i) => ["wartet", "läuft"].includes(i.state));
-  const now = b.items.find((i) => i.state === "läuft");
-  const per = real.length ? real.reduce((a, i) => a + i.seconds, 0) / real.length : now && now.progress > 0.1 ? (s.now - now.started) / now.progress : 0;
-  const left = per * (open.length - (now ? now.progress : 0));
-  $("summary").textContent = running
+  // by the clock, since two pictures can be in work at once; skipped ones cost nothing
+  const open = b.items.filter((i) => ["wartet", "läuft"].includes(i.state));
+  const work = b.items.reduce((a, i) => a + (i.seconds ? 1 : i.state === "läuft" ? i.progress : 0), 0);
+  const per = work > 0.1 ? (s.now - b.started) / work : 0;
+  const left = per * open.reduce((a, i) => a + 1 - i.progress, 0);
+  $("summary").textContent = b.message ? b.message : running
     ? `${b.items.length - open.length} von ${b.items.length} erledigt` + (per ? `, noch etwa ${time(left)}` : "")
-    : [`${count("fertig")} fertig`, count("übersprungen") && `${count("übersprungen")} übersprungen`, count("Fehler") && `${count("Fehler")} mit Fehler`, count("abgebrochen") && `${count("abgebrochen")} abgebrochen`].filter(Boolean).join(", ") + ` → ${b.out}`;
+    : [`${count("fertig")} fertig`, count("übersprungen") && `${count("übersprungen")} übersprungen`, count("Fehler") && `${count("Fehler")} mit Fehler`, count("abgebrochen") && `${count("abgebrochen")} abgebrochen`].filter(Boolean).join(", ") + (count("fertig") > 1 ? ` in ${time(b.finished - b.started)}` : "") + ` → ${b.out}`;
   const key = JSON.stringify(b.items);
   if (key !== listKey) {
     listKey = key;
-    $("list").replaceChildren(table(b.items.map((i) => {
-      const st = el("span", { className: i.state, textContent: i.state === "läuft" ? `läuft, ${Math.round(i.progress * 100)} %` : i.state });
-      const m = models.find((m) => m.id === i.model);
-      const w = el("div", {}, st); if (i.note) w.append(el("span", { className: "note", textContent: i.note }));
-      return [i.name, w, m ? `${m.name}, ${Math.round(i.luma * 100)} %` + (devices.length > 1 && i.device ? ", " + devices.find((d) => d.id === i.device).name : "") : "", i.seconds ? time(i.seconds) : ""];
-    }), ["Datei", "Status", "Modell, Stärke", "Zeit"]));
+    $("list").replaceChildren(table(b.items.map(row), ["Datei", "Status", "Modell, Stärke", "Zeit"]));
   }
   $("go").disabled = !files.length;
 }
+function row(i) {
+  const st = el("span", { className: i.state, textContent: i.state === "läuft" ? `läuft, ${Math.round(i.progress * 100)} %` : i.state });
+  const m = models.find((m) => m.id === i.model);
+  const w = el("div", {}, st); if (i.note) w.append(el("span", { className: "note", textContent: i.note }));
+  return [i.name, w, m ? `${m.name}, ${Math.round(i.luma * 100)} %` + (devices.length > 1 && i.device ? ", " + devices.find((d) => d.id === i.device).name.replace(/ \(.*/, "") : "") : "", i.seconds ? time(i.seconds) : ""];
+}
+
+// ---- watched folder
+function drawWatch(w, now) {
+  const key = JSON.stringify([w, w.message ? 0 : Math.floor((now - w.looked) / 10)]);
+  if (key === watchKey) return;
+  watchKey = key;
+  $("won").textContent = w.on ? "Änderungen übernehmen" : "Einschalten"; $("woff").hidden = !w.on;
+  $("tab-watch").textContent = w.on ? "Überwachung an" : "Überwachung";
+  const busy = w.items.some((i) => i.state === "läuft");
+  $("wstate").textContent = !w.on ? "Aus" : w.message || (busy ? "Verarbeitet neue Bilder" + (w.waiting ? `, ${w.waiting} warten` : "") : w.looked ? "Wartet auf neue Bilder" : "Liest den Ordner …");
+  $("wstate").className = w.on && w.message ? "Fehler" : w.on ? "fertig" : "";
+  const s = w.settings, m = models.find((m) => m.id === s.model), d = devices.find((d) => d.id === w.device);
+  $("wactive").textContent = !w.on ? "" : [`Überwacht ${w.folder}`, `Ergebnisse ${w.out ? "in " + w.out : "in KlarRaw neben den Bildern"}`, m ? m.name : "Modell automatisch",
+    "Schärfe " + [...$("sharpen").options].find((o) => o.value === s.sharpen).textContent, d && devices.length > 1 && d.name].filter(Boolean).join(" · ");
+  $("wlist").replaceChildren(...(w.items.length ? [table(w.items.slice().reverse().map((i) => [new Date(i.at * 1000).toLocaleString("de-DE", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }), ...row(i)]), ["Beginn", "Datei", "Status", "Modell, Stärke", "Zeit"])] : []));
+}
+$("won").onclick = guard(async () => {
+  $("won").disabled = true;
+  try {
+    await call("watch", { on: true, folder: $("wfolder").value.trim(), out: $("wout").value.trim(), device: $("wdevice").value || "cpu", existing: $("wexisting").checked, settings: settings() });
+    $("wexisting").checked = false; await poll();
+  } finally { $("won").disabled = false; }
+});
+$("woff").onclick = guard(async () => { await call("watch", { on: false }); await poll(); });
 
 // ---- comparison
 let previewNo = 0, previewing = Promise.resolve();
@@ -220,13 +250,13 @@ async function browse(path) {
   $("dirs").scrollTop = 0;
 }
 document.querySelectorAll("[data-browse]").forEach((b) => b.onclick = guard(async () => {
-  target = b.dataset.browse; $("btitle").textContent = target === "folder" ? "RAW-Ordner wählen" : "Zielordner wählen";
-  try { await browse($(target).value.trim() || $("folder").value.trim()); } catch { await browse(""); }
+  target = b.dataset.browse; $("btitle").textContent = { folder: "RAW-Ordner wählen", wfolder: "Ordner zum Überwachen wählen" }[target] || "Zielordner wählen";
+  try { await browse($(target).value.trim() || $(target[0] === "w" ? "wfolder" : "folder").value.trim()); } catch { await browse(""); }
   $("browser").showModal();
 }));
 $("up").onclick = guard(() => browse(here.parent));
 $("bcancel").onclick = () => $("browser").close();
-$("bok").onclick = guard(async () => { $(target).value = here.path; $("browser").close(); await scan(); });
+$("bok").onclick = guard(async () => { $(target).value = here.path; $("browser").close(); if (target[0] !== "w") await scan(); });
 
 $("settings").onsubmit = (e) => e.preventDefault();
 $("settings").oninput = paint;
@@ -234,6 +264,7 @@ for (const id of ["folder", "out", "recursive"]) $(id).onchange = guard(scan);
 $("lens").onchange = $("hot_pixels").onchange = () => { preview = null; if (!$("view-compare").hidden) guard(loadPreview)(); };
 $("quit").onclick = guard(async () => {
   if (running && !confirm("Der Stapel läuft noch. Trotzdem beenden?")) return;
+  if (!$("woff").hidden && !confirm("Danach werden neue Bilder erst beim nächsten Start von KlarRaw verarbeitet. Beenden?")) return;
   await call("quit"); document.body.replaceChildren(el("p", { textContent: "KlarRaw ist beendet. Dieses Fenster kann geschlossen werden.", style: "padding:20px" })); clearInterval(timer);
 });
 
@@ -248,9 +279,11 @@ guard(async () => {
   for (const [k, v] of Object.entries(s)) { const e = $(k); if (e) e.type === "checkbox" ? e.checked = v : e.value = v; }
   if (!$("threads").value) $("threads").value = 0;
   $("folder").value = init.saved.folder || ""; $("out").value = init.saved.out || ""; $("recursive").checked = !!init.saved.recursive; $("existing").value = init.saved.existing || "skip";
-  await loadDevices(s.device);
+  const st = await call("status");
+  $("wfolder").value = st.watch.folder; $("wout").value = st.watch.out;
+  await loadDevices(s.device, st.watch.device);
   paint(); drawModels();
-  running = (await call("status")).batch.running;
+  running = st.batch.running;
   timer = setInterval(() => poll().catch(fail), 1000);
   if (!models.some((m) => m.ready)) tab("models");
   if (!init.exiftool) fail(new Error("exiftool fehlt: Kameradaten werden nicht übernommen"));

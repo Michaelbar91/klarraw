@@ -1,9 +1,12 @@
 """python -m unittest discover tests  (ohne Modelle und ohne RAW-Dateien)"""
 
+import json
 import math
 import os
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -13,7 +16,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 os.environ.setdefault("KLARRAW_DATA", tempfile.mkdtemp())
-from klarraw import devices, dng, engines, lens, pipeline, rawio, render, server, sharpen  # noqa: E402
+from klarraw import devices, dng, engines, lens, pipeline, rawio, render, server, sharpen, watch  # noqa: E402
 
 
 class Dng(unittest.TestCase):
@@ -251,6 +254,7 @@ class Devices(unittest.TestCase):
     def session(self, run, device="npu", full=None):
         s = devices.Session.__new__(devices.Session)
         s.weights, s.device, s.threads, s.problem, s._made, s._name = b"", device, 0, "", {}, "input"
+        s._cpu, s._cpu_lock = {}, threading.Lock()
         s.made = []
 
         def make(device, shape, precise=False):
@@ -303,6 +307,52 @@ class Devices(unittest.TestCase):
         for _ in range(4):
             np.testing.assert_array_equal(s.run(None, {"input": self.x})[0], self.x * 2)
         self.assertEqual(s.device, "cpu")
+
+    def test_together_every_tile_once_and_in_order(self):
+        seen = {"npu": 0, "cpu": 0}
+
+        def slow(name, seconds):
+            def run(x):
+                time.sleep(seconds)
+                seen[name] += 1
+                return x * 2
+            return run  # fmt: skip
+
+        s = self.session(slow("npu", 0.004), "max")
+        s._cpu[self.x.shape] = slow("cpu", 0.008)
+        jobs = ((i, {"input": np.full(self.x.shape, i, np.float32)}) for i in range(40))
+        got = [(k, float(r[0, 0, 0, 0])) for k, r in s.stream(jobs)]
+        self.assertEqual([k for k, _ in got], list(range(40)))
+        self.assertEqual([v for _, v in got], [2.0 * i for i in range(40)])
+        self.assertEqual(sum(seen.values()), 42)  # one each for the check
+        self.assertGreater(seen["cpu"], 6)
+        self.assertGreater(seen["npu"], seen["cpu"])
+
+    def test_the_cpu_keeps_out_while_it_finishes_a_picture(self):
+        s = self.session(lambda x: x * 2, "max")
+        count = []
+        s._cpu[self.x.shape] = lambda x: count.append(1) or x * 2
+        with devices.engaged():
+            self.assertEqual(len(list(s.stream((i, {"input": self.x}) for i in range(20)))), 20)
+        self.assertEqual(len(count), 1)
+
+    def test_a_stream_survives_a_failing_device_and_ends_on_an_error(self):
+        for device in ("npu", "max"):
+            calls = iter(range(99))
+            s = self.session(lambda x: x * 2 if next(calls) < 5 else x * np.nan, device)
+            for _, r in s.stream((i, {"input": self.x}) for i in range(20)):
+                np.testing.assert_array_equal(r, self.x * 2)
+            self.assertEqual(s.device, "cpu")
+            self.assertIn("NPU ging nicht", s.problem)
+
+            def jobs():
+                yield from ((i, {"input": self.x}) for i in range(7))
+                raise engines.Stopped
+
+            before = threading.active_count()
+            with self.assertRaises(engines.Stopped):
+                list(self.session(lambda x: x * 2, device).stream(jobs()))
+            self.assertEqual(threading.active_count(), before)
 
     def test_without_openvino_only_the_cpu(self):
         with mock.patch.object(devices, "ov", None):
@@ -419,6 +469,153 @@ class Folders(unittest.TestCase):
                         server.allowed(bad)
             finally:
                 del os.environ["KLARRAW_ROOTS"]
+
+
+class Watching(unittest.TestCase):
+    """What counts as new in a watched folder."""
+
+    def setUp(self):
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        self.d = Path(t.name)
+        self.put("Fotos_1/alt.ARW")
+        self.book = watch.Ledger(self.d, None, server.new_raw)
+        self.book.baseline()
+
+    def put(self, name, data=b"x"):
+        p = self.d / name
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(data)
+        return p
+
+    def look(self):
+        return [p.relative_to(self.d).as_posix() for p in self.book.look()]
+
+    def test_only_new_and_complete_pictures(self):
+        self.put("Fotos_2/a.ARW")
+        self.put("Fotos_2/tief/b.RAF")
+        for n in ("Fotos_2/a.jpg", "Fotos_2/KlarRaw/x.dng", "Fotos_2/y-KlarRaw.dng", ".Trash/c.ARW"):
+            self.put(n)
+        self.put("Fotos_2/leer.ARW", b"")
+        self.assertEqual(self.look(), [])  # seen for the first time: may still be growing
+        self.put("Fotos_2/a.ARW", b"xy")
+        self.assertEqual(self.look(), ["Fotos_2/tief/b.RAF"])
+        self.assertEqual(self.look(), ["Fotos_2/a.ARW", "Fotos_2/tief/b.RAF"])
+        for p in self.book.look():
+            self.book.done(p, "fertig")
+        self.assertEqual(self.look(), [])
+        again = watch.Ledger(self.d, None, server.new_raw, json.loads(json.dumps(self.book.known)))
+        self.assertEqual((again.look(), again.look()), ([], []))  # after a restart
+
+    def test_renaming_and_a_drive_that_was_away(self):
+        (self.d / "Fotos_1").rename(self.d / "Fotos_1 Urlaub")
+        self.assertEqual((self.look(), self.look()), ([], []))
+        self.assertEqual(list(self.book.known), ["Fotos_1 Urlaub/alt.ARW"])
+        self.d.rename(str(self.d) + "x")
+        self.d.mkdir()
+        self.assertEqual(self.look(), [])
+        self.d.rmdir()
+        with self.assertRaises(OSError):
+            self.book.look()
+        Path(str(self.d) + "x").rename(self.d)
+        self.assertEqual((self.look(), self.look()), ([], []))
+
+    def test_a_copy_is_new_and_a_failure_is_tried_again_once_the_file_changes(self):
+        p = self.put("Fotos_2/alt.ARW")
+        os.utime(p, ns=((self.d / "Fotos_1/alt.ARW").stat().st_mtime_ns,) * 2)
+        self.look()
+        self.assertEqual(self.look(), ["Fotos_2/alt.ARW"])
+        self.book.done(p, watch.FAILED)
+        self.assertEqual((self.look(), self.look()), ([], []))
+        self.put("Fotos_2/alt.ARW", b"ganz")
+        self.look()
+        self.assertEqual(self.look(), ["Fotos_2/alt.ARW"])
+
+
+class Running(unittest.TestCase):
+    """Batch and watch, with a stand-in for the computation."""
+
+    def setUp(self):
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        self.d = Path(t.name)
+        self.log = []
+
+        def begin(path, settings, progress, stop):
+            self.log.append(("begin", path.name))
+            time.sleep(0.02)
+            if "kaputt" in path.name:
+                raise rawio.Unsupported("kaputt")
+            if "voll" in path.name:
+                raise OSError("Platte voll")
+            return SimpleNamespace(clean=np.zeros((4, 4, 3)))
+
+        def finish(begun, path, dst, settings, stop):
+            time.sleep(0.05)
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.write_bytes(settings.device.encode())
+            self.log.append(("finish", path.name))
+            return {"problem": "", "warning": None, "seconds": 0.1}
+
+        for m in (mock.patch.object(pipeline, "begin", begin), mock.patch.object(pipeline, "finish", finish),
+                  mock.patch.object(server, "ready_to_go", lambda *a: None)):  # fmt: skip
+            m.start()
+            self.addCleanup(m.stop)
+
+    def jobs(self, *names):
+        for n in names:
+            self.items.append({"state": "wartet"})
+            yield self.d / n, self.d / "o" / (Path(n).stem + "-KlarRaw.dng"), self.items[-1]
+
+    def test_overlapping_only_at_full_power(self):
+        for device in ("npu", "max"):
+            self.items, self.log[:] = [], []
+            st = pipeline.Settings.of({"device": device})
+            server.carry_out(self.jobs("a.ARW", "kaputt.ARW", "b.ARW", "c.ARW"), st, lambda: False, "replace")
+            self.assertEqual([i["state"] for i in self.items], ["fertig", "Fehler", "fertig", "fertig"])
+            self.assertEqual([n for what, n in self.log if what == "finish"], ["a.ARW", "b.ARW", "c.ARW"])
+            early = self.log.index(("begin", "c.ARW")) < self.log.index(("finish", "b.ARW"))
+            self.assertEqual(early, device == "max")
+
+    def test_two_pictures_of_one_name_do_not_overwrite_each_other(self):
+        self.items = []
+        server.carry_out(self.jobs("a.ARW", "a.RAF"), pipeline.Settings(device="max"), lambda: False, "replace")
+        self.assertEqual(sorted(p.name for p in (self.d / "o").iterdir()), ["a-KlarRaw-2.dng", "a-KlarRaw.dng"])
+
+    def test_watch_from_copy_to_result(self):
+        (self.d / "Fotos_1").mkdir()
+        (self.d / "Fotos_1/alt.ARW").write_bytes(b"x")
+        w = server.Watch()
+        w.EVERY = 0.05
+
+        def until(what):
+            end = time.time() + 5
+            while not what():
+                self.assertLess(time.time(), end, w.state)
+                time.sleep(0.02)
+
+        with mock.patch.object(server, "WATCH", w):
+            server.api_watch({"on": True, "folder": str(self.d), "device": "npu", "settings": {"device": "cpu"}})
+            (self.d / "Fotos_2").mkdir()
+            (self.d / "Fotos_2/neu.ARW").write_bytes(b"x")
+            (self.d / "Fotos_2/voll.ARW").write_bytes(b"x")
+            result = self.d.resolve() / "Fotos_2/KlarRaw/neu-KlarRaw.dng"
+            until(lambda: result.exists() and len(w.state["items"]) == 2 and not w.state["running"])
+            self.assertEqual(result.read_bytes(), b"npu")
+            self.assertFalse((self.d / "Fotos_1/KlarRaw").exists())
+            # a full drive is no reason to give the picture up
+            self.assertNotIn("Fotos_2/voll.ARW", w.ledger.known)
+            server.api_watch({"on": True, "folder": str(self.d), "device": "cpu", "existing": True, "settings": {}})
+            until(lambda: (self.d / "Fotos_1/KlarRaw/alt-KlarRaw.dng").exists())
+            server.api_watch({"on": False})
+            until(lambda: not w.state["running"])
+            (self.d / "Fotos_2/spaeter.ARW").write_bytes(b"x")
+            time.sleep(0.3)
+            self.assertFalse((self.d / "Fotos_2/KlarRaw/spaeter-KlarRaw.dng").exists())
+            saved = watch.read(w.file())
+            self.assertEqual((saved["on"], len(saved["known"])), (False, 2))
+            with self.assertRaises(server.Refused):
+                server.api_watch({"on": True, "folder": str(self.d / "Fotos_2"), "out": str(self.d)})
 
 
 if __name__ == "__main__":
