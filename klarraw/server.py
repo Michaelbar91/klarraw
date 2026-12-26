@@ -17,7 +17,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import __version__, dng, engines, models, native, pipeline, rawio, render
+from . import __version__, devices, dng, engines, models, native, pipeline, rawio, render
 
 WEB = Path(__file__).with_name("web")
 COMPARE = 832  # side of the compared crop
@@ -157,8 +157,10 @@ class Batch:
         try:
             r = pipeline.process(path, dst, settings, progress, self.stop.is_set)
             item.update(state="fertig", progress=1, out=str(dst), **r)
-            if r["warning"]:
-                item["note"] = f"Metadaten nicht übernommen: {r['warning']}"
+            notes = [r["problem"], r["warning"] and f"Metadaten nicht übernommen: {r['warning']}"]
+            item["note"] = ". ".join(n for n in notes if n)
+            if r["problem"]:
+                log(f"{path.name}: {r['problem']}")
         except engines.Stopped:
             item["state"] = "abgebrochen"
         except rawio.Unsupported as e:
@@ -279,7 +281,9 @@ def api_compare(q):
             st.model = wanted
         rgb, _, luma = pipeline.develop(f, st, view, original=wanted == "original")
         pic = render.upright(render.srgb8(f, rgb, gain), f.flip)
+        device, problem = ("", "") if wanted == "original" else engines.outcome()
         return {"image": keep(render.encode(pic, quality=95)), "seconds": round(time.time() - t, 1),
+                "device": devices.NAMES.get(device, ""), "problem": problem,
                 "luma": round(luma * 100)}  # fmt: skip
     finally:
         BUSY.release()
@@ -366,7 +370,7 @@ def api_stop(q):
 
 
 def api_status(q):
-    return {"batch": BATCH.state, "now": time.time(), "downloads": DOWNLOADS.state}
+    return {"batch": BATCH.state, "now": time.time(), "doing": devices.doing, "downloads": DOWNLOADS.state}
 
 
 def api_download(q):
@@ -374,6 +378,27 @@ def api_download(q):
         raise Refused("Unbekanntes Modell")
     DOWNLOADS.start(q["model"])
     return {}
+
+
+def api_devices(q):
+    return {"devices": devices.available()}
+
+
+def api_measure(q):
+    """Time one tile of the chosen model on one device."""
+    st = pipeline.Settings.of(q.get("settings"))
+    model = models.pick(st.model, "bayer")
+    if devices.ov is None:
+        raise Refused("In dieser Fassung rechnet nur die CPU")
+    heavy()
+    try:
+        engines.release()  # gives its memory to the measurement
+        shape = (1, 4, 512, 512) if models.MODELS[model]["engine"] == "gain" else engines.GREYCARD_SHAPE
+        r = devices.measure(models.weights(model, "bayer"), shape, st.device, st.threads)
+        log(f"Messung {model} auf {st.device}: {r}")
+        return r
+    finally:
+        BUSY.release()
 
 
 def api_init(q):

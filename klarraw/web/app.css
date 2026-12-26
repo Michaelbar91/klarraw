@@ -31,6 +31,8 @@ nav button:hover:not(:disabled){background:none;color:var(--text)}
 .row.end{justify-content:flex-end;margin-top:14px}
 .row.end .hint{margin-right:auto}
 .hint{color:var(--dim);font-size:14px;margin:6px 0}
+#doing{margin:0;padding:10px 20px;background:var(--panel,#26303a)}
+#measured{list-style:none;padding:0}
 #error{margin:0;padding:10px 20px;background:#4a2620;color:#ffd9d0}
 #bar{display:flex;gap:10px;align-items:center;margin-bottom:14px}
 #summary{flex:1}

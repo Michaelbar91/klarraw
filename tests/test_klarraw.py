@@ -13,7 +13,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 os.environ.setdefault("KLARRAW_DATA", tempfile.mkdtemp())
-from klarraw import dng, engines, lens, pipeline, rawio, render, server, sharpen  # noqa: E402
+from klarraw import devices, dng, engines, lens, pipeline, rawio, render, server, sharpen  # noqa: E402
 
 
 class Dng(unittest.TestCase):
@@ -222,13 +222,63 @@ class Runtime(unittest.TestCase):
         # as in a container that is tied to some cores
         with mock.patch.object(engines.ort, "InferenceSession") as made, mock.patch.object(
             engines.models, "weights", return_value=b""
-        ), mock.patch.object(engines.native, "cores", return_value=2), mock.patch("os.cpu_count", return_value=8):
+        ), mock.patch.object(engines.devices, "ov", None), mock.patch.object(engines.native, "cores", return_value=2), mock.patch("os.cpu_count", return_value=8):
             engines._sessions.clear()
             try:
                 engines.session("okeinla", "bayer")
                 self.assertEqual(made.call_args[0][1].intra_op_num_threads, 2)
             finally:
                 engines.release()
+
+
+class Devices(unittest.TestCase):
+    """A device that fails, lies or breaks off later: the CPU finishes the work."""
+
+    def session(self, npu):
+        s = devices.Session.__new__(devices.Session)
+        s.weights, s.device, s.threads, s.problem, s._made, s._name = b"", "npu", 0, "", {}, "input"
+        s.made = []
+
+        def make(device, shape):
+            s.made.append(device)
+            return npu if device == "npu" else lambda x: x * 2
+
+        s._make = make
+        return s
+
+    def setUp(self):
+        self.x = np.random.default_rng(1).random((1, 4, 8, 8), np.float32)
+
+    def test_a_good_device_is_kept(self):
+        s = self.session(lambda x: x * 2.0005)
+        for _ in range(3):
+            np.testing.assert_allclose(s.run(None, {"input": self.x})[0], self.x * 2, rtol=1e-3)
+        self.assertEqual((s.device, s.problem, s.made), ("npu", "", ["npu", "cpu"]))
+
+    def test_a_bad_one_is_replaced(self):
+        def broken(x):
+            raise RuntimeError("Exception from src/a.cpp:1:\nZE_RESULT_ERROR_DEVICE_LOST")
+
+        for npu, why in ((broken, "DEVICE_LOST"), (lambda x: x * 2.2, "weicht"), (lambda x: x * np.nan, "weicht")):
+            s = self.session(npu)
+            for _ in range(2):
+                np.testing.assert_array_equal(s.run(None, {"input": self.x})[0], self.x * 2)
+            self.assertEqual(s.device, "cpu")
+            self.assertIn(why, s.problem)
+            self.assertEqual(devices.doing, "")
+
+    def test_breaking_off_later(self):
+        count = iter(range(9))
+        s = self.session(lambda x: x * 2 if next(count) < 2 else x * np.nan)
+        for _ in range(4):
+            np.testing.assert_array_equal(s.run(None, {"input": self.x})[0], self.x * 2)
+        self.assertEqual(s.device, "cpu")
+
+    def test_without_openvino_only_the_cpu(self):
+        with mock.patch.object(devices, "ov", None):
+            self.assertEqual([d["id"] for d in devices.available()], ["cpu"])
+        with self.assertRaises(ValueError):
+            pipeline.Settings.of({"device": "toaster"})
 
 
 class Server(unittest.TestCase):

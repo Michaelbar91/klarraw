@@ -19,6 +19,7 @@
   <button id="quit" class="quiet">Beenden</button>
 </header>
 <p id="error" role="alert" hidden></p>
+<p id="doing" role="status" hidden></p>
 <div id="layout">
   <form id="settings" autocomplete="off">
     <fieldset>
@@ -50,6 +51,12 @@
       <legend>Ausgabe</legend>
       <p class="hint">Lineares DNG für Lightroom, Capture One, darktable</p>
       <label class="check"><input type="checkbox" id="jpeg"> Zusätzlich JPEG</label>
+      <div id="device-row" hidden>
+        <label for="device">Rechnen auf</label>
+        <div class="row"><select id="device"></select><button type="button" id="measure">Messen</button></div>
+        <p class="hint" id="device-note"></p>
+        <ul class="hint" id="measured"></ul>
+      </div>
       <label for="threads">CPU-Kerne</label>
       <select id="threads"></select>
     </fieldset>

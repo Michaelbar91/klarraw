@@ -14,7 +14,7 @@ import threading
 import numpy as np
 import onnxruntime as ort
 
-from . import models, native
+from . import devices, models, native
 from .noise import Vst
 
 ort.disable_telemetry_events()  # and the events Windows would collect
@@ -44,11 +44,14 @@ def _forget():
             pass
 
 
-def session(model, kind, threads=0):
-    key = (model, kind, threads)
+def session(model, kind, threads=0, device="cpu"):
+    key = (model, kind, threads, device)
     with _lock:
         if key not in _sessions:
             _forget()  # one at a time: each holds gigabytes, and loads in a second or two
+            if devices.ov:
+                _sessions[key] = devices.Session(models.weights(model, kind), device, threads)
+                return _sessions[key]
             so = ort.SessionOptions()
             so.log_severity_level = 3
             if not threads and native.cores() < (os.cpu_count() or 1):
@@ -66,10 +69,18 @@ def release():
         _forget()
 
 
-def run(frame, model, region=None, threads=0, progress=None, stop=lambda: False):
+def outcome():
+    """(device, problem) of the last computation: where it ended up, and why not where wanted."""
+    with _lock:
+        for s in _sessions.values():
+            return getattr(s, "device", "cpu"), getattr(s, "problem", "")
+    return "cpu", ""
+
+
+def run(frame, model, region=None, threads=0, progress=None, stop=lambda: False, device="cpu"):
     """Denoise `region` (y0, x0, h, w) of the frame, or all of it -> float32 h x w x 3,
     camera RGB in the frame's units, no white balance."""
-    s = session(model, frame.kind, threads)
+    s = session(model, frame.kind, threads, device)
     region = region or (0, 0, *frame.shape)
     fn = {
         ("greycard", "bayer"): _greycard_bayer,
@@ -104,6 +115,9 @@ def _xfold(i, n, offset):
     j = np.mod(i - lo, 2 * span)
     j = np.where(j > span, 2 * span - j, j)
     return np.where((i >= 0) & (i < n), i, lo + j)
+
+
+GREYCARD_SHAPE = (1, 4, (1024 + 2 * MARGIN) // 2, (1024 + 2 * MARGIN) // 2)  # as below, whole pictures
 
 
 def _greycard_bayer(f, s, region, progress, stop):

@@ -9,7 +9,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import dng, engines, lens, models, native, rawio, render, sharpen
+from . import devices, dng, engines, lens, models, native, rawio, render, sharpen
 
 
 @dataclass
@@ -23,6 +23,7 @@ class Settings:
     hot_pixels: bool = True
     jpeg: bool = False
     threads: int = 0
+    device: str = "cpu"  # devices.NAMES
 
     @classmethod
     def of(cls, d):
@@ -35,6 +36,8 @@ class Settings:
             raise ValueError(f"Unbekanntes Modell: {s.model}")
         if s.sharpen not in sharpen.LEVELS:
             raise ValueError(f"Unbekannte Schärfe: {s.sharpen}")
+        if s.device not in devices.NAMES:
+            raise ValueError(f"Unbekanntes Gerät: {s.device}")
         s.threads = min(max(s.threads, 0), native.cores())
         return s
 
@@ -162,7 +165,7 @@ def denoise(frame, settings, region=None, progress=None, stop=lambda: False):
     """Denoised and sharpened -> (camera RGB of the region, model id, luma strength)."""
     mid = models.pick(settings.model, frame.kind)
     engine = models.MODELS[mid]["engine"]
-    clean = engines.run(frame, mid, region, settings.threads, progress, stop)
+    clean = engines.run(frame, mid, region, settings.threads, progress, stop, settings.device)
     luma, chroma = strength(settings, frame.iso)
     region = region or (0, 0, *frame.shape)
     y, x, h, w = region
@@ -228,6 +231,7 @@ def process(src, dst, settings, progress=None, stop=lambda: False):
     src, dst = Path(src), Path(dst)
     f = load(src, settings)
     rgb, mid, luma = develop(f, settings, None, progress=progress, stop=stop)
+    device, problem = engines.outcome()
     h, w = rgb.shape[:2]
     k = max(1, max(h, w) // 1600)
     thumb = rgb[: h // k * k, : w // k * k].reshape(h // k, k, w // k, k, 3).mean((1, 3))
@@ -253,4 +257,4 @@ def process(src, dst, settings, progress=None, stop=lambda: False):
         full = np.vstack([render.srgb8(f, rgb[i : i + 512], gain) for i in range(0, h, 512)])
         dst.with_suffix(".jpg").write_bytes(render.encode(render.upright(full, f.flip)))
     return {"seconds": round(time.time() - t0, 1), "model": mid, "luma": luma,
-            "warning": warning, "mb": round(dst.stat().st_size / 1e6)}  # fmt: skip
+            "warning": warning, "device": device, "problem": problem, "mb": round(dst.stat().st_size / 1e6)}  # fmt: skip
