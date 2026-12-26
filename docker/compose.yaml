@@ -10,4 +10,5 @@ services:
       - ./daten:/daten
       # - ./ausgabe:/ausgabe
     cpu_shares: 256
+    # devices: [/dev/accel/accel0, /dev/dri]   # NPU und Grafikeinheit von Intel, soweit vorhanden
     restart: unless-stopped

@@ -15,6 +15,22 @@ Image: `ghcr.io/michaelbar91/klarraw:latest`
 4. Auf das Symbol von KlarRaw klicken, **WebUI**. Unter „Modelle“ einmal Okeinla (234 MB) und für
    Fujifilm Greycard Best (41 MB) laden.
 
+## NPU oder Grafikeinheit von Intel nutzen
+
+Das Gerät muss einmal an den Container durchgereicht werden:
+
+1. Im Unraid-Terminal nachsehen, was es gibt. Nur eintragen, was hier erscheint, sonst startet der Container nicht:
+
+   ```bash
+   ls -d /dev/accel/accel0 /dev/dri
+   ```
+
+2. Docker-Tab, KlarRaw, **Edit**, ganz unten **Add another Path, Port, Variable, Label or Device**.
+3. Config Type **Device**, Name `NPU`, Value `/dev/accel/accel0`, **Add**. Für die Grafikeinheit ebenso mit `/dev/dri`.
+4. **Apply**. In KlarRaw unter „Rechnen auf“ das Gerät wählen und mit „Messen“ vergleichen.
+
+Beim ersten Mal übersetzt KlarRaw das Modell für das Gerät. Das Ergebnis liegt danach unter `/daten/geraete`.
+
 ## Updates
 
 Jede Änderung am Programm auf `main` baut GitHub zu einem neuen Image. Veröffentlicht wird es nur, wenn

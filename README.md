@@ -1,7 +1,8 @@
 # KlarRaw
 
 Entrauscht ganze Ordner von RAW-Dateien mit offenen KI-Modellen und schreibt lineare DNGs
-für Lightroom, Capture One oder darktable. Rechnet nur auf der CPU und nur auf diesem Rechner.
+für Lightroom, Capture One oder darktable. Rechnet nur auf diesem Rechner: auf der CPU,
+im Docker-Image wahlweise auch auf Grafikeinheit oder NPU von Intel.
 Ins Internet geht KlarRaw nur, um Modelle zu laden. Die Telemetrie der ONNX Runtime ist abgeschaltet.
 
 ## Start unter Windows (10/11, 64 Bit)
@@ -66,6 +67,10 @@ Ziehen in einem Bild verschiebt alle gemeinsam.
   zusätzlich anwenden, sonst wird doppelt korrigiert.
 - Das Ergebnis zeigt bei Sony und Fujifilm immer den ganzen Sensor, auch wenn die Kamera auf 16:9 stand.
 - **Hotpixel entfernen**: ersetzt einzelne defekte Bildpunkte vor dem Entrauschen.
+- **Rechnen auf** (Docker-Image): CPU, Grafikeinheit oder NPU für das Modell; Schärfen und alles Übrige
+  rechnet immer die CPU. „Messen“ zeigt, was auf diesem Rechner am schnellsten ist. Das erste Ergebnis
+  eines Geräts wird mit dem der CPU verglichen. Weicht es ab oder fällt das Gerät aus, rechnet die CPU
+  weiter, und beim Bild steht der Grund.
 
 ## Grenzen dieser Testversion
 
@@ -76,7 +81,7 @@ Ziehen in einem Bild verschiebt alle gemeinsam.
 - Schärfen holt keine Details zurück, die bei hoher ISO im Rauschen untergegangen sind.
 - Verkleinerte RAWs (Sony M/S und ähnliche) werden abgelehnt.
 - Ein DNG ist etwa zwei- bis dreimal so groß wie das RAW.
-- Keine Grafikkarte.
+- Grafikeinheit und NPU nur im Docker-Image und nur von Intel.
 
 Einstellungen, Modelle und das Protokoll `klarraw.log` liegen in `%LOCALAPPDATA%\KlarRaw` (Windows),
 `~/.local/share/klarraw` (Linux) oder `~/Library/Application Support/KlarRaw` (Mac).

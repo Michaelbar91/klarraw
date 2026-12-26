@@ -36,7 +36,7 @@ def already_running(port):
 
 
 def main():
-    from . import engines, models, pipeline, server, sharpen
+    from . import devices, engines, models, pipeline, server, sharpen
 
     ap = argparse.ArgumentParser(prog="klarraw")
     ap.add_argument("paths", nargs="*", help="RAW-Dateien oder Ordner; ohne: Oberfläche")
@@ -48,6 +48,7 @@ def main():
     ap.add_argument("--no-lens", action="store_true", help="Objektivfehler nicht korrigieren")
     ap.add_argument("--jpeg", action="store_true")
     ap.add_argument("--threads", type=int, default=0)
+    ap.add_argument("--device", default="cpu", choices=list(devices.NAMES))
     ap.add_argument("--fetch", action="store_true", help="fehlende Modelle laden")
     ap.add_argument("--host", default=os.environ.get("KLARRAW_HOST", "127.0.0.1"))
     ap.add_argument("--port", type=int, default=int(os.environ.get("KLARRAW_PORT", 8750)))
@@ -60,7 +61,7 @@ def main():
     if a.paths:
         st = pipeline.Settings.of(
             {"model": a.model, "auto_strength": a.luma is None, "luma": 100 if a.luma is None else a.luma,
-             "chroma": a.chroma, "sharpen": a.sharpen, "lens": not a.no_lens, "jpeg": a.jpeg, "threads": a.threads}
+             "chroma": a.chroma, "sharpen": a.sharpen, "lens": not a.no_lens, "jpeg": a.jpeg, "threads": a.threads, "device": a.device}
         )  # fmt: skip
         bad = 0
         for p in map(Path, a.paths):
@@ -68,7 +69,9 @@ def main():
                 dst = Path(a.out or f.parent / "KlarRaw") / f"{f.stem}-KlarRaw.dng"
                 try:
                     r = pipeline.process(f, dst, st)
-                    print(f"{f.name}: {r['model']}, {r['seconds']} s -> {dst}", flush=True)
+                    print(f"{f.name}: {r['model']} ({devices.NAMES[r['device']]}), {r['seconds']} s -> {dst}", flush=True)
+                    if r["problem"]:
+                        print(r["problem"], file=sys.stderr, flush=True)
                 except (engines.Stopped, Exception) as e:
                     bad += 1
                     print(f"{f.name}: {e}", file=sys.stderr, flush=True)

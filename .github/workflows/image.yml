@@ -47,6 +47,10 @@ jobs:
       - name: Echtes Entrauschen im Image
         run: docker run --rm -v "$RUNNER_TEMP/daten:/daten" klarraw:test python tests/rauchtest.py
 
+      # ohne NPU und Grafikeinheit: laden die Treiber, und nimmt Intels Uebersetzer die Modelle an?
+      - name: Treiber und NPU-Uebersetzer
+        run: docker run --rm -v "$RUNNER_TEMP/daten:/daten" klarraw:test python tests/geraetetest.py
+
       - name: Server startet und antwortet
         run: |
           mkdir -p "$RUNNER_TEMP/bilder"

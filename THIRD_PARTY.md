@@ -28,3 +28,10 @@ Lizenzen der enthaltenen Bibliotheken).
 
 Im Docker-Image: dieselben Python-Pakete und ExifTool (/opt/exiftool), dazu Python und Debian 13 mit Perl
 aus den offiziellen Images python:3.13 (Lizenztexte in /usr/share/doc und den dist-info-Ordnern).
+
+Nur im Docker-Image, unverändert von Intel:
+
+- OpenVINO, Apache-2.0, https://github.com/openvinotoolkit/openvino
+- NPU-Treiber und NPU-Compiler, MIT und Apache-2.0, https://github.com/intel/linux-npu-driver
+- Compute Runtime und Graphics Memory Management Library, MIT, https://github.com/intel/compute-runtime
+- Graphics Compiler, MIT, mit Teilen von LLVM (Apache-2.0 mit LLVM-Ausnahme), https://github.com/intel/intel-graphics-compiler

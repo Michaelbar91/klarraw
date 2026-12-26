@@ -1,7 +1,7 @@
 "use strict";
 const $ = (id) => document.getElementById(id);
 const token = document.querySelector("meta[name=token]").content;
-let init, files = [], outDir = "", models = [], preview = null, spot = [0.5, 0.5], running = false, listKey = "", comparing = 0;
+let init, files = [], outDir = "", models = [], devices = [], preview = null, spot = [0.5, 0.5], running = false, listKey = "", comparing = 0;
 
 async function call(name, data = {}) {
   let r;
@@ -19,7 +19,7 @@ const time = (s) => s < 90 ? Math.round(s) + " s" : s < 5400 ? Math.round(s / 60
 
 const settings = () => ({
   model: $("model").value, auto_strength: $("auto_strength").checked, luma: +$("luma").value, chroma: +$("chroma").value,
-  sharpen: $("sharpen").value, lens: $("lens").checked, hot_pixels: $("hot_pixels").checked, jpeg: $("jpeg").checked, threads: +$("threads").value });
+  sharpen: $("sharpen").value, lens: $("lens").checked, hot_pixels: $("hot_pixels").checked, jpeg: $("jpeg").checked, device: $("device").value || "cpu", threads: +$("threads").value });
 const request = () => ({ folder: $("folder").value.trim(), out: $("out").value.trim(), recursive: $("recursive").checked, existing: $("existing").value, settings: settings() });
 
 function paint() {
@@ -29,6 +29,31 @@ function paint() {
   const m = models.find((m) => m.id === $("model").value);
   $("model-note").textContent = m ? m.note : "Okeinla für Bayer (Sony, Samsung), Greycard für X-Trans (Fujifilm)";
 }
+
+// ---- where to compute
+async function loadDevices(wanted) {
+  devices = (await call("devices")).devices;
+  $("device").replaceChildren(...devices.map((d) => el("option", { value: d.id, textContent: d.ok ? d.name : d.name + " (nicht verfügbar)", disabled: !d.ok })));
+  const ok = devices.find((d) => d.id === wanted && d.ok);
+  $("device").value = ok ? wanted : "cpu"; $("device-row").hidden = devices.length < 2; drawDevice();
+}
+function drawDevice() {
+  const d = devices.find((d) => d.id === $("device").value), off = devices.filter((d) => !d.ok);
+  $("device-note").textContent = [d && d.note, ...off.map((o) => `${o.name}: ${o.note}`)].filter(Boolean).join(" · ");
+}
+$("device").onchange = drawDevice;
+$("measure").onclick = guard(async () => {
+  $("measure").disabled = true; $("measured").replaceChildren();
+  try {
+    for (const d of devices.filter((d) => d.ok)) {
+      const li = el("li", { textContent: `${d.name}: misst …` }); $("measured").append(li);
+      try {
+        const r = await call("measure", { settings: { ...settings(), device: d.id } });
+        li.textContent = r.problem || `${d.name}: ${r.seconds.toFixed(2).replace(".", ",")} s je Kachel`;
+      } catch (e) { li.remove(); throw e; }
+    }
+  } finally { $("measure").disabled = false; }
+});
 
 function tab(name) {
   for (const t of ["batch", "compare", "models"]) {
@@ -80,7 +105,7 @@ $("show").onclick = guard(() => call("open", { path: $("show").dataset.path }));
 async function poll() {
   const s = await call("status"), b = s.batch, was = running;
   running = b.running;
-  downloads(s.downloads);
+  downloads(s.downloads); $("doing").textContent = s.doing; $("doing").hidden = !s.doing;
   if (!b.items.length || (!running && !was)) return;
   const done = b.items.reduce((a, i) => a + (["wartet", "läuft"].includes(i.state) ? i.progress : 1), 0);
   const count = (st) => b.items.filter((i) => i.state === st).length;
@@ -102,7 +127,7 @@ async function poll() {
       const st = el("span", { className: i.state, textContent: i.state === "läuft" ? `läuft, ${Math.round(i.progress * 100)} %` : i.state });
       const m = models.find((m) => m.id === i.model);
       const w = el("div", {}, st); if (i.note) w.append(el("span", { className: "note", textContent: i.note }));
-      return [i.name, w, m ? `${m.name}, ${Math.round(i.luma * 100)} %` : "", i.seconds ? time(i.seconds) : ""];
+      return [i.name, w, m ? `${m.name}, ${Math.round(i.luma * 100)} %` + (devices.length > 1 && i.device ? ", " + devices.find((d) => d.id === i.device).name : "") : "", i.seconds ? time(i.seconds) : ""];
     }), ["Datei", "Status", "Modell, Stärke", "Zeit"]));
   }
   $("go").disabled = !files.length;
@@ -158,7 +183,8 @@ $("compare").onclick = guard(async () => {
       const r = await call("compare", { file: $("cfile").value, model: m.id, x: spot[0], y: spot[1], settings: settings() });
       if (n !== comparing) return;
       v.replaceChildren(el("img", { src: r.image, alt: m.name, draggable: false })); place();
-      if (m.id !== "original") c.textContent = `Stärke ${r.luma} %, ${String(r.seconds).replace(".", ",")} s`;
+      if (m.id !== "original") c.textContent = `Stärke ${r.luma} %, ${String(r.seconds).replace(".", ",")} s` + (devices.length > 1 ? `, ${r.device}` : "");
+      if (r.problem) fail(new Error(r.problem));
     }
   } finally { $("compare").disabled = !preview; }
 });
@@ -222,6 +248,7 @@ guard(async () => {
   for (const [k, v] of Object.entries(s)) { const e = $(k); if (e) e.type === "checkbox" ? e.checked = v : e.value = v; }
   if (!$("threads").value) $("threads").value = 0;
   $("folder").value = init.saved.folder || ""; $("out").value = init.saved.out || ""; $("recursive").checked = !!init.saved.recursive; $("existing").value = init.saved.existing || "skip";
+  await loadDevices(s.device);
   paint(); drawModels();
   running = (await call("status")).batch.running;
   timer = setInterval(() => poll().catch(fail), 1000);
