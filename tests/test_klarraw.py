@@ -480,7 +480,7 @@ class Watching(unittest.TestCase):
         t = tempfile.TemporaryDirectory()
         self.addCleanup(t.cleanup)
         self.d = Path(t.name)
-        self.clock = 1000.0
+        self.clock, self.written = 1000.0, 0
         m = mock.patch.object(watch.time, "monotonic", lambda: self.clock)
         m.start()
         self.addCleanup(m.stop)
@@ -492,6 +492,9 @@ class Watching(unittest.TestCase):
         p = self.d / name
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_bytes(data)
+        # Windows' clock is too coarse to tell two quick writes apart
+        self.written += 1
+        os.utime(p, (1.7e9 + self.written,) * 2)
         return p
 
     def look(self):
