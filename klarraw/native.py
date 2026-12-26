@@ -8,7 +8,7 @@ from pathlib import Path
 
 import numpy as np
 
-_name = "klar.dll" if sys.platform == "win32" else "libklar.so"
+_name = {"win32": "klar.dll", "darwin": "libklar.dylib"}.get(sys.platform, "libklar.so")
 _lib = C.CDLL(str(Path(__file__).with_name(_name)))
 
 PERIOD = 6

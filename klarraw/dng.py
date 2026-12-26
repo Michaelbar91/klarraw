@@ -121,8 +121,10 @@ def write(path, rgb, *, make, model, xyz_cam, wb, flip, preview, note=""):
 
 def exiftool():
     """Path of exiftool: the bundled one, else one on the PATH, else None."""
-    here = Path(__file__).resolve().parent.parent / "exiftool" / "exiftool.exe"
-    if here.is_file():
+    here = Path(__file__).resolve().parent.parent / "exiftool"
+    here /= "exiftool.exe" if sys.platform == "win32" else "exiftool"
+    # except on Windows it is a Perl script
+    if here.is_file() and (sys.platform == "win32" or shutil.which("perl")):
         return str(here)
     return shutil.which("exiftool")
 

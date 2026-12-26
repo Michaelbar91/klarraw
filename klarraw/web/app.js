@@ -86,7 +86,7 @@ async function poll() {
   const count = (st) => b.items.filter((i) => i.state === st).length;
   $("go").hidden = running; $("stop").hidden = !running; if (!running) $("stop").disabled = false;
   $("total").hidden = !running; $("total").value = done / b.items.length;
-  $("show").hidden = !init.windows || !count("fertig"); $("show").dataset.path = b.out;
+  $("show").hidden = !init.local || !count("fertig"); $("show").dataset.path = b.out;
   // time left from finished files alone; skipped ones cost nothing
   const real = b.items.filter((i) => i.seconds), open = b.items.filter((i) => ["wartet", "läuft"].includes(i.state));
   const now = b.items.find((i) => i.state === "läuft");
@@ -188,7 +188,7 @@ function drawModels() {
 let target = "folder", here = null;
 async function browse(path) {
   const d = await call("browse", { path });
-  here = d; $("bpath").textContent = d.path || (init.windows ? "Dieser Computer" : "Eingebundene Ordner"); $("up").disabled = d.parent === null; $("bok").disabled = !d.path;
+  here = d; $("bpath").textContent = d.path || (init.local ? "Dieser Computer" : "Eingebundene Ordner"); $("up").disabled = d.parent === null; $("bok").disabled = !d.path;
   $("braws").textContent = d.path ? `${d.raws} RAW-Dateien hier` : "";
   $("dirs").replaceChildren(...(d.dirs.length ? d.dirs.map((x) => el("li", {}, el("button", { type: "button", textContent: x.name, onclick: guard(() => browse(x.path)) }))) : [el("li", { className: "hint", textContent: "Keine Unterordner" })]));
   $("dirs").scrollTop = 0;
@@ -214,7 +214,7 @@ $("quit").onclick = guard(async () => {
 let timer;
 guard(async () => {
   init = await call("init"); models = init.models;
-  $("version").textContent = init.version; $("datadir").textContent = "Ablage: " + init.data; $("quit").hidden = !init.windows;
+  $("version").textContent = init.version; $("datadir").textContent = "Ablage: " + init.data; $("quit").hidden = !init.local;
   $("model").append(el("option", { value: "auto", textContent: "Automatisch" }), ...models.map((m) => el("option", { value: m.id, textContent: m.name })));
   $("threads").append(el("option", { value: 0, textContent: `Alle (${init.cores})` }));
   for (let i = 1; i < init.cores; i++) $("threads").append(el("option", { value: i, textContent: i }));

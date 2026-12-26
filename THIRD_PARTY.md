@@ -22,5 +22,9 @@ Im Windows-Paket:
 - Microsoft Visual C++ Runtime (msvcp140.dll, msvcp140_1.dll, vcruntime140*.dll), weitergegeben
   nach den Bedingungen von Microsoft für verteilbaren Code
 
+In den Paketen für Linux und Mac: dieselben Python-Pakete und ExifTool, dazu Python aus
+python-build-standalone (https://github.com/astral-sh/python-build-standalone; PSF License und die
+Lizenzen der enthaltenen Bibliotheken).
+
 Im Docker-Image: dieselben Python-Pakete und ExifTool (/opt/exiftool), dazu Python und Debian 13 mit Perl
 aus den offiziellen Images python:3.13 (Lizenztexte in /usr/share/doc und den dist-info-Ordnern).

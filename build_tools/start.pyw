@@ -1,6 +1,6 @@
-"""Start von KlarRaw unter Windows, ohne Konsole: ein Fehler erscheint als Meldung."""
+"""Start der Pakete ohne Konsole: ein Fehler erscheint als Meldung."""
 
-import ctypes
+import subprocess
 import sys
 import traceback
 
@@ -18,6 +18,15 @@ except BaseException:
         log(text)
     except BaseException:
         pass
-    ctypes.windll.user32.MessageBoxW(0, "KlarRaw konnte nicht starten.\n\n" + text[-1500:], "KlarRaw", 0x10)
+    text = "KlarRaw konnte nicht starten.\n\n" + text[-1500:]
+    if sys.platform == "win32":
+        import ctypes
+
+        ctypes.windll.user32.MessageBoxW(0, text, "KlarRaw", 0x10)
+    else:
+        print(text, file=sys.stderr)
+        if sys.platform == "darwin":
+            script = "on run a\ndisplay alert \"KlarRaw\" message (item 1 of a)\nend run"
+            subprocess.run(["/usr/bin/osascript", "-e", script, text])
     code = 1
 sys.exit(code)

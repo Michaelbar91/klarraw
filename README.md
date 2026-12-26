@@ -6,14 +6,32 @@ Ins Internet geht KlarRaw nur, um Modelle zu laden. Die Telemetrie der ONNX Runt
 
 ## Start unter Windows (10/11, 64 Bit)
 
-Das Paket baut `python build_tools/windows.py <Arbeitsordner>` unter Linux (braucht mingw-w64).
-
-1. ZIP vollständig entpacken, zum Beispiel nach `C:\KlarRaw`.
+1. `KlarRaw-…-windows.zip` von [Releases](https://github.com/Michaelbar91/klarraw/releases/latest) laden und vollständig entpacken, zum Beispiel nach `C:\KlarRaw`.
 2. `KlarRaw starten.bat` doppelklicken. Meldet sich SmartScreen: „Weitere Informationen“,
    dann „Trotzdem ausführen“. Das Programm ist nicht signiert.
 3. Beim ersten Start unter „Modelle“ Okeinla (234 MB) und für Fujifilm Greycard Best (41 MB) laden.
 4. RAW-Ordner wählen, Go drücken. Die Ergebnisse liegen im Unterordner `KlarRaw`.
    Die Originale werden nie verändert.
+
+## Start unter Linux (x86-64)
+
+`KlarRaw-…-linux-x86_64.tar.gz` von [Releases](https://github.com/Michaelbar91/klarraw/releases/latest)
+entpacken und `./klarraw.sh` starten; die Oberfläche öffnet sich im Browser. Für die Kameradaten muss
+Perl installiert sein, das ist es auf fast jedem System. Danach weiter wie unter Windows ab Schritt 3.
+
+## Start auf dem Mac (Apple-Chip, ab macOS 14)
+
+1. `KlarRaw-…-mac-apple-chip.zip` von [Releases](https://github.com/Michaelbar91/klarraw/releases/latest)
+   laden, entpacken und `KlarRaw.app` in den Ordner „Programme“ legen.
+2. Das Programm hat keine Apple-Signatur, macOS blockiert deshalb den ersten Start. Einmal im Terminal:
+
+   ```bash
+   xattr -dr com.apple.quarantine /Applications/KlarRaw.app
+   ```
+
+3. `KlarRaw.app` öffnen; die Oberfläche erscheint im Browser. Weiter wie unter Windows ab Schritt 3.
+
+Für Macs mit Intel-Prozessor gibt es kein Paket, weil die ONNX Runtime dafür nicht mehr erscheint.
 
 ## Auf einem Server (Docker, Unraid)
 
@@ -59,12 +77,21 @@ Ziehen in einem Bild verschiebt alle gemeinsam.
 - Ein DNG ist etwa zwei- bis dreimal so groß wie das RAW.
 - Keine Grafikkarte.
 
-Einstellungen, Modelle und das Protokoll `klarraw.log` liegen in `%LOCALAPPDATA%\KlarRaw`.
+Einstellungen, Modelle und das Protokoll `klarraw.log` liegen in `%LOCALAPPDATA%\KlarRaw` (Windows),
+`~/.local/share/klarraw` (Linux) oder `~/Library/Application Support/KlarRaw` (Mac).
 Zum Entfernen diesen Ordner und den Programmordner löschen.
 
 ## Kommandozeile
 
     python\python.exe -m klarraw D:\Fotos --out E:\Entrauscht --model okeinla --luma 80 --sharpen strong
+
+Linux: `./klarraw.sh ~/Fotos …`, Mac: `/Applications/KlarRaw.app/Contents/MacOS/KlarRaw ~/Fotos …`
+
+## Neue Fassungen
+
+Ein Push auf `main` baut das Docker-Image neu. Steigt dabei die Nummer in `klarraw/__init__.py`, entsteht
+zusätzlich ein Release mit den Paketen für Windows, Linux und Mac. Veröffentlicht wird nur, was die Tests
+auf dem jeweiligen System besteht. Von Hand: `build_tools/windows.py` und `build_tools/unix.py`.
 
 ## Lizenz
 

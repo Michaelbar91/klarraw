@@ -73,4 +73,6 @@ jobs:
             docker tag klarraw:test "$image:$tag"
             docker push "$image:$tag"
           done
+          # wie Unraid: ohne Anmeldung abrufbar?
+          docker logout ghcr.io && docker rmi "$image:latest" && docker pull "$image:latest"
           echo "Veröffentlicht: \`$image:latest\` (Fassung $version)" >> "$GITHUB_STEP_SUMMARY"

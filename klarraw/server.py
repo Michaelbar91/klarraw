@@ -6,6 +6,7 @@ import os
 import re
 import secrets
 import string
+import subprocess
 import sys
 import threading
 import time
@@ -80,8 +81,19 @@ def known_host(name):
         return name.endswith((".local", ".lan", ".home", ".internal", ".home.arpa", ".fritz.box"))
 
 
+_caffeine = None
+
+
 def awake(on):
-    """Keep Windows from going to sleep in the middle of a batch (this thread's request)."""
+    """Keep the computer from going to sleep in the middle of a batch."""
+    global _caffeine
+    if sys.platform == "darwin":
+        if on:
+            _caffeine = subprocess.Popen(["/usr/bin/caffeinate", "-i", "-w", str(os.getpid())])
+        elif _caffeine:
+            _caffeine.terminate()
+            _caffeine.wait()
+            _caffeine = None
     if sys.platform == "win32":
         import ctypes
 
@@ -371,7 +383,7 @@ def api_init(q):
         saved = {}
     return {"version": __version__, "models": models.status(), "saved": saved, "cores": native.cores(),
             "defaults": asdict(pipeline.Settings()), "exiftool": bool(dng.exiftool()),
-            "data": str(models.data_dir()), "windows": sys.platform == "win32"}  # fmt: skip
+            "data": str(models.data_dir()), "local": Handler.hosts is not None}  # fmt: skip
 
 
 def save(q):
@@ -380,16 +392,22 @@ def save(q):
 
 
 def api_open(q):
-    """Show the result folder in Explorer; Windows on this computer only."""
+    """Show the result folder in the file manager, if this server runs for this computer only."""
     p = allowed(q["path"])
-    if sys.platform != "win32" or not p.is_dir():
-        raise Refused("Nur unter Windows möglich")
-    os.startfile(str(p))
+    if Handler.hosts is None or not p.is_dir():
+        raise Refused("Nur am selben Rechner möglich")
+    if sys.platform == "win32":
+        os.startfile(str(p))
+        return {}
+    try:
+        subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", str(p)], start_new_session=True)
+    except OSError as e:
+        raise Refused(f"Der Ordner ließ sich nicht öffnen: {p}") from e
     return {}
 
 
 def api_quit(q):
-    if os.environ.get("KLARRAW_ROOTS"):
+    if Handler.hosts is None:
         raise Refused("Der Server wird über den Container beendet")
     BATCH.stop.set()
     threading.Timer(0.3, os._exit, (0,)).start()

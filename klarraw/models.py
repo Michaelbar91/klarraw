@@ -67,6 +67,8 @@ def data_dir():
         d = Path(base)
     elif sys.platform == "win32":
         d = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "KlarRaw"
+    elif sys.platform == "darwin":
+        d = Path.home() / "Library/Application Support/KlarRaw"
     else:
         d = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "klarraw"
     d.mkdir(parents=True, exist_ok=True)
