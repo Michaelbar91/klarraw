@@ -248,14 +248,14 @@ class Runtime(unittest.TestCase):
 class Devices(unittest.TestCase):
     """A device that fails, lies or breaks off later: the CPU finishes the work."""
 
-    def session(self, npu):
+    def session(self, run, device="npu", full=None):
         s = devices.Session.__new__(devices.Session)
-        s.weights, s.device, s.threads, s.problem, s._made, s._name = b"", "npu", 0, "", {}, "input"
+        s.weights, s.device, s.threads, s.problem, s._made, s._name = b"", device, 0, "", {}, "input"
         s.made = []
 
-        def make(device, shape):
-            s.made.append(device)
-            return npu if device == "npu" else lambda x: x * 2
+        def make(device, shape, precise=False):
+            s.made.append(device + " f32" * precise)
+            return (lambda x: x * 2) if device == "cpu" else full if precise else run
 
         s._make = make
         return s
@@ -267,7 +267,7 @@ class Devices(unittest.TestCase):
         s = self.session(lambda x: x * 2.0005)
         for _ in range(3):
             np.testing.assert_allclose(s.run(None, {"input": self.x})[0], self.x * 2, rtol=1e-3)
-        self.assertEqual((s.device, s.problem, s.made), ("npu", "", ["npu", "cpu"]))
+        self.assertEqual((s.device, s.problem, s.made), ("npu", "", ["cpu", "npu"]))
 
     def test_a_bad_one_is_replaced(self):
         def broken(x):
@@ -280,6 +280,22 @@ class Devices(unittest.TestCase):
             self.assertEqual(s.device, "cpu")
             self.assertIn(why, s.problem)
             self.assertEqual(devices.doing, "")
+
+    def test_rounding_on_an_even_tile_is_no_fault(self):
+        """The network adds a large offset; on an even tile its rounding outweighs what is left."""
+        x = np.random.default_rng(1).normal(0.2, 0.003, (1, 4, 256, 256)).astype(np.float32)
+        rounding = np.random.default_rng(2).normal(0, 0.001, x.shape).astype(np.float32)
+        self.assertGreater(rounding.std() / (x * 2).std(), 0.1)
+        s = self.session(lambda x: x * 2 + rounding)
+        s.run(None, {"input": x})
+        self.assertEqual((s.device, s.problem), ("npu", ""))
+
+    def test_graphics_get_a_second_chance_in_full_precision(self):
+        for full, device in ((lambda x: x * 2, "gpu"), (lambda x: x * 2.2, "cpu")):
+            s = self.session(lambda x: x * 2.2, "gpu", full)
+            np.testing.assert_allclose(s.run(None, {"input": self.x})[0], self.x * 2)
+            self.assertEqual(s.device, device)
+            self.assertEqual(s.made[:3], ["cpu", "gpu", "gpu f32"])
 
     def test_breaking_off_later(self):
         count = iter(range(9))
