@@ -108,8 +108,11 @@ jobs:
         run: |
           unset PYTHONPATH
           eval "$START"
-          for i in $(seq 60); do curl -fs http://127.0.0.1:8750/health && exit 0; sleep 1; done
+          for i in $(seq 60); do curl -fs -o antwort.json http://127.0.0.1:8750/health && exit 0; sleep 1; done
           echo "antwortet nicht"; cat daten/klarraw.log || true; exit 1
+      # eigener Schritt: unter Windows geht die Ausgabe nach dem Start der .bat verloren
+      - name: Antwort pruefen
+        run: cat antwort.json && grep -qF '"version": "${{ needs.bauen.outputs.version }}"' antwort.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: fertig-${{ matrix.system }}
