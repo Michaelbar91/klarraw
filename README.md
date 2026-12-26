@@ -74,6 +74,13 @@ Ziehen in einem Bild verschiebt alle gemeinsam.
   teilen sich die Kacheln, und während die CPU ein Bild fertigstellt, entrauscht die NPU schon das
   nächste. Das braucht mehr Arbeitsspeicher; reicht er nicht, laufen die Bilder nacheinander.
 
+## Die Textdatei bei den Ergebnissen
+
+Nach jedem Durchgang, von Hand gestartet oder aus der Überwachung, liegt bei den Ergebnissen eine Textdatei:
+`erfolgreich.txt`, `Teils mit Fehlern.txt` oder `Fehler.txt`. Darin steht je Bild, was zuletzt damit geschah,
+bei Fehlern mit dem Grund; Fehler und abgebrochene Bilder stehen oben. Klappt ein Bild später doch noch,
+ändern sich Inhalt und Name. Löscht man die Datei, beginnt die Liste neu.
+
 ## Ordner überwachen
 
 Unter „Überwachung“ einen Ordner wählen und einschalten. Neue RAW-Dateien darin und in allen

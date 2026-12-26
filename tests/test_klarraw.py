@@ -619,7 +619,45 @@ class Running(unittest.TestCase):
     def test_two_pictures_of_one_name_do_not_overwrite_each_other(self):
         self.items = []
         server.carry_out(self.jobs("a.ARW", "a.RAF"), pipeline.Settings(device="max"), lambda: False, "replace")
-        self.assertEqual(sorted(p.name for p in (self.d / "o").iterdir()), ["a-KlarRaw-2.dng", "a-KlarRaw.dng"])
+        self.assertEqual(sorted(p.name for p in (self.d / "o").iterdir()), ["a-KlarRaw-2.dng", "a-KlarRaw.dng", "erfolgreich.txt"])
+
+    def reports(self, folder="o"):
+        return {p.name: p.read_text("utf-8-sig") for p in (self.d / folder).glob("*.txt")}
+
+    def test_a_text_file_says_how_it_went(self):
+        def go(*names, stop=lambda: False, existing="replace"):
+            self.items = []
+            server.carry_out(self.jobs(*names), pipeline.Settings(), stop, existing)
+            r = self.reports()
+            self.assertEqual(len(r), 1, r)
+            return r.popitem()
+
+        name, text = go("kaputt.ARW")
+        self.assertEqual(name, "Fehler.txt")
+        self.assertIn("| Fehler | kaputt.ARW | kaputt", text)
+        # the error stays until the picture has worked
+        for _ in range(2):
+            name, text = go("a b.ARW", "ü.RAF")
+            self.assertEqual(name, "Teils mit Fehlern.txt")
+            self.assertIn("2 von 3 Bildern in Ordnung", text)
+            self.assertEqual(text.count("ü.RAF"), 1)
+        with mock.patch.object(pipeline, "begin", lambda *a: SimpleNamespace(clean=np.zeros((4, 4, 3)))):
+            name, text = go("kaputt.ARW")
+        self.assertEqual(name, "erfolgreich.txt")
+        self.assertIn("3 von 3 Bildern in Ordnung", text)
+        # a second run that finds everything done leaves the details alone
+        self.assertEqual(go("a b.ARW", existing="skip")[1].count("fertig"), 3)
+        name, text = go("neu.ARW", stop=lambda: True)
+        self.assertEqual(name, "Teils mit Fehlern.txt")
+        self.assertIn("| abgebrochen | neu.ARW", text)
+
+    def test_a_text_file_of_someone_else_is_left_alone(self):
+        (self.d / "o").mkdir()
+        (self.d / "o/erfolgreich.txt").write_text("Meine Notizen")
+        self.items = []
+        server.carry_out(self.jobs("a.ARW"), pipeline.Settings(), lambda: False)
+        self.assertEqual(self.items[0]["state"], "fertig")
+        self.assertEqual(self.reports(), {"erfolgreich.txt": "Meine Notizen"})
 
     def test_watch_from_copy_to_result(self):
         (self.d / "Fotos_1").mkdir()
@@ -644,6 +682,7 @@ class Running(unittest.TestCase):
             result = self.d.resolve() / "Fotos_2/KlarRaw/neu-KlarRaw.dng"
             until(lambda: result.exists() and len(w.state["items"]) == 2 and not w.state["running"])
             self.assertEqual(result.read_bytes(), b"npu")
+            until(lambda: "Teils mit Fehlern.txt" in self.reports("Fotos_2/KlarRaw"))
             self.assertFalse((self.d / "Fotos_1/KlarRaw").exists())
             # a full drive is no reason to give the picture up, nor to try it over and over
             time.sleep(0.5)

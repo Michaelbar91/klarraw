@@ -19,7 +19,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import __version__, devices, dng, engines, models, native, pipeline, rawio, render, watch
+from . import __version__, devices, dng, engines, models, native, pipeline, rawio, render, report, watch
 
 WEB = Path(__file__).with_name("web")
 COMPARE = 832  # side of the compared crop
@@ -162,9 +162,14 @@ def working():
 def carry_out(jobs, settings, stop, existing="skip", done=lambda path, item: None):
     """Process (RAW file, result, item for the interface) one after the other; `done` hears of
     every finished item. At full power the CPU finishes one picture while the next one is
-    already being denoised."""
+    already being denoised. Afterwards a text file beside the results says how it went."""
     pool = ThreadPoolExecutor(1) if settings.device == "max" else None
     last, pixels, taken = None, 0, set()
+    reports = {}  # folder of the results -> RAW -> item
+
+    def over(path, folder, item):
+        reports.setdefault(folder, {})[path] = item
+        done(path, item)
 
     def rest(begun, path, dst, item):
         with told(path, item):
@@ -174,17 +179,17 @@ def carry_out(jobs, settings, stop, existing="skip", done=lambda path, item: Non
             item["note"] = ". ".join(n for n in notes if n)
             if r["problem"]:
                 log(f"{path.name}: {r['problem']}")
-        done(path, item)
+        over(path, dst.parent, item)
 
     try:
         for path, dst, item in jobs:
             if stop():
                 item["state"] = "abgebrochen"
-                done(path, item)
+                over(path, dst.parent, item)
                 continue
             if existing == "skip" and (dst.exists() or dst in taken):
                 item.update(state="übersprungen", progress=1, note="Ergebnis gibt es schon")
-                done(path, item)
+                over(path, dst.parent, item)
                 continue
             n = 2
             while dst in taken or existing == "number" and dst.exists():
@@ -201,7 +206,7 @@ def carry_out(jobs, settings, stop, existing="skip", done=lambda path, item: Non
                 last.result()  # never more than two pictures in memory
                 last = None
             if begun is None:
-                done(path, item)
+                over(path, dst.parent, item)
                 continue
             pixels = begun.clean.shape[0] * begun.clean.shape[1]
             if pool:
@@ -212,6 +217,12 @@ def carry_out(jobs, settings, stop, existing="skip", done=lambda path, item: Non
     finally:
         if pool:
             pool.shutdown(wait=True)
+        for folder, items in reports.items():
+            try:
+                if any(p.parent.is_dir() for p in items):  # else the drive is gone
+                    report.write(folder, {p.name: i for p, i in items.items()})
+            except OSError as e:
+                log(f"Bericht in {folder}: {e}")
 
 
 @contextmanager
