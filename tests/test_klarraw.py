@@ -340,6 +340,8 @@ class Devices(unittest.TestCase):
         for device in ("npu", "max"):
             calls = iter(range(99))
             s = self.session(lambda x: x * 2 if next(calls) < 5 else x * np.nan, device)
+            # slow enough to leave the device the tiles on which it fails
+            s._cpu[self.x.shape] = lambda x: time.sleep(0.01) or x * 2
             for _, r in s.stream((i, {"input": self.x}) for i in range(20)):
                 np.testing.assert_array_equal(r, self.x * 2)
             self.assertEqual(s.device, "cpu")
