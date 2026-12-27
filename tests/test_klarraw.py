@@ -735,6 +735,9 @@ class Enlarging(unittest.TestCase):
         self.addCleanup(t.cleanup)
         self.d = Path(t.name).resolve()
         self.rng = np.random.default_rng(3)
+        m = mock.patch.dict(os.environ, {"KLARRAW_ROOTS": str(self.d)})  # the image has its own
+        m.start()
+        self.addCleanup(m.stop)
 
     def test_sixteen_bits_survive(self):
         for shape in ((130, 211, 3), (70, 40, 1), (2100, 30, 3)):
