@@ -128,6 +128,9 @@ holt auch das beste Modell kaum mehr heraus, als schon drin ist.
   Profil anwenden; das Objektiv steht in den Metadaten.
 - darktable schaltet bei linearen DNGs sein Belichtungsmodul nicht von selbst ein, das Bild
   erscheint dort dunkler als das RAW.
+- Sony-Sensoren zeichnen meist etwas mehr Licht auf, als die Kamera im RAW angibt. KlarRaw nutzt diesen Bereich, damit
+  helles Fell nicht rosa wird, und vermerkt den Ausgleich der Helligkeit im DNG. Programme, die den Vermerk nicht
+  beachten, zeigen das Bild etwa eine Zehntelblende dunkler.
 - Schärfen holt keine Details zurück, die bei hoher ISO im Rauschen untergegangen sind.
 - Verkleinerte RAWs (Sony M/S und ähnliche) werden abgelehnt.
 - Ein DNG ist etwa zwei- bis dreimal so groß wie das RAW.

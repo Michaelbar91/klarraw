@@ -57,8 +57,9 @@ def _rat(x, den):
     return int(round(x * den)), den
 
 
-def write(path, rgb, *, make, model, xyz_cam, wb, flip, preview, note=""):
-    """`rgb`: float32 HxWx3 camera RGB, 0..1, no white balance. `preview`: (jpeg, w, h)."""
+def write(path, rgb, *, make, model, xyz_cam, wb, flip, preview, note="", exposure=0.0):
+    """`rgb`: float32 HxWx3 camera RGB, 0..1, no white balance. `preview`: (jpeg, w, h).
+    `exposure`: stops by which a converter is to brighten the picture."""
     img = np.ascontiguousarray((np.clip(rgb, 0, 1) * 65535 + 0.5).astype("<u2"))
     h, w, _ = img.shape
     tiles = native.ljpeg_tiles(img, TILE)
@@ -85,7 +86,7 @@ def write(path, rgb, *, make, model, xyz_cam, wb, flip, preview, note=""):
             _entry(50708, ASCII, camera_name(make, model)),
             _entry(50721, SRATIONAL, [_rat(v, 10000) for v in np.asarray(xyz_cam).reshape(9)]),
             _entry(50728, RATIONAL, [_rat(1 / g, 1000000) for g in wb]),
-            _entry(50730, SRATIONAL, [(0, 100)]),
+            _entry(50730, SRATIONAL, [_rat(exposure, 10000)]),
             _entry(50778, SHORT, [21]),
         ]  # fmt: skip
         if note:

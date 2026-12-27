@@ -280,14 +280,14 @@ def _finish(begun, src, dst, settings, stop):
     gain = render.exposure(f, thumb)
     pic = render.srgb8(f, thumb, gain)
     info = {"model": mid, "luma": round(luma, 2), "chroma": settings.chroma / 100, "iso": f.iso,
-            "hot_pixels": f.hot, "blur": f.blur, "shift": f.shift, "lens": bool(settings.lens and f.lens), "settings": asdict(settings)}  # fmt: skip
+            "hot_pixels": f.hot, "blur": f.blur, "shift": f.shift, "white": f._white, "lens": bool(settings.lens and f.lens), "settings": asdict(settings)}  # fmt: skip
     dst.parent.mkdir(parents=True, exist_ok=True)
     part = dst.with_name(dst.name + ".part")
     try:
         dng.write(
             part, rgb, make=f.make, model=f.model or "Unknown", xyz_cam=f.xyz_cam, wb=f.wb,
             flip=f.flip, preview=(render.encode(pic, quality=88), pic.shape[1], pic.shape[0]),
-            note=json.dumps(info),
+            note=json.dumps(info), exposure=math.log2(f.gain),
         )  # fmt: skip
         warning = dng.copy_exif(src, part)
         if stop():

@@ -60,6 +60,7 @@ class Frame:
     lens_name: str = ""
     blur: tuple = None  # sharpen.measure
     shift: tuple = None  # texture.offsets
+    gain: float = 1  # how much darker x is than with the white level the camera states
     _demosaic: dict = field(default_factory=dict)
     _black: np.ndarray = None
     _white: float = 0
@@ -144,6 +145,27 @@ def crop_of(frame, tags):
     return y, x, h, w
 
 
+def sensor_white(v, stated, top):
+    """Where a Sony sensor really ends. The files state 15360, but most cameras record up to about
+    16372: cut at the stated value, green ends first and bright fur turns pink. A clipped picture
+    shows the end as a pile of equal values. `top`: the format's largest value, taken when there
+    is no pile, as the known cameras end right below it."""
+    stated, top = int(stated), int(top)
+    low = int(0.9 * stated)
+    v = v[v >= low]
+    count = np.bincount(np.minimum(v, top) - low, minlength=top - low + 1)
+    above = int(count[stated - low + 1 :].sum())
+    if above < 0.01 * v.size and v.size > 5000:
+        # hardly one beyond, and more and more towards some value below it: this sensor does end
+        # there. In a picture that is not clipped, they get fewer and fewer
+        band = count[: (stated - low) // 10 * 10].reshape(10, -1).sum(1)
+        if band[1:].max() > 2 * band[0]:
+            return float(stated)
+    at = int(np.argmax(count))
+    pile = count[at] >= 200 and count[at + 16 :].sum() < 0.1 * count[at] and count[at] > 0.1 * above
+    return float(max(at + low, stated)) if pile else float(top)
+
+
 def load(path, hot_pixels=True):
     path = Path(path)
     try:
@@ -171,8 +193,14 @@ def load(path, hot_pixels=True):
         black4 = np.asarray(raw.black_level_per_channel, np.float32)
         white = float(raw.white_level)
         cw = raw.camera_white_level_per_channel
+        gain = 1.0
         if cw is not None and min(cw) > black4.max() + 256 and min(cw) < white:
-            white = float(min(cw))
+            stated = float(min(cw))
+            if path.suffix.lower() == ".arw":
+                white = sensor_white(raw.raw_image_visible, stated, white)
+                gain = (white - float(black4.mean())) / (stated - float(black4.mean()))
+            else:
+                white = stated
         black = black4[chan]
         x = raw.raw_image_visible.astype(np.float32)
         for i in range(n):
@@ -199,7 +227,7 @@ def load(path, hot_pixels=True):
         margin = s.top_margin, s.left_margin
     f = Frame(path, np.ascontiguousarray(x), cfa, kind, phase, wb, xyz, crop, flip, iso)
     f.margin = margin
-    f._black, f._white = black, white
+    f._black, f._white, f.gain = black, white, gain
     f.taps = native.Taps(cfa, kind == "bayer")
     # on the samples below black too: cut at 0 they would show half the noise a dark frame has
     f.a, f.b = noise.estimate(f.x, f.taps)

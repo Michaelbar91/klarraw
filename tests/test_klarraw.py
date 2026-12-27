@@ -47,6 +47,41 @@ class Dng(unittest.TestCase):
         self.assertEqual(dng.camera_name("Canon", "Canon EOS R5"), "Canon EOS R5")
 
 
+class White(unittest.TestCase):
+    """Where the sensor ends: Sony states 15360."""
+
+    def setUp(self):
+        rng = np.random.default_rng(3)
+        self.sun = rng.exponential(3500, (600, 900)) + rng.normal(512, 20, (600, 900))
+
+    def end(self, v):
+        return rawio.sensor_white(np.rint(v).astype(np.uint16), 15360.0, 16383.0)
+
+    def test_the_pile_says_where(self):
+        for end in (16372, 16383, 15800):
+            self.assertEqual(self.end(np.minimum(self.sun, end)), end)
+        v = np.minimum(self.sun, 16372)
+        v[:3, :9] = 16600  # a compressed file overshoots here and there
+        self.assertEqual(self.end(v), 16372)
+
+    def test_a_sensor_that_ends_earlier_keeps_the_stated_value(self):
+        self.assertEqual(self.end(np.minimum(self.sun, 15360)), 15360)
+        self.assertEqual(self.end(np.minimum(self.sun, 14900)), 15360)
+        spread = np.minimum(self.sun, 15000 + np.random.default_rng(4).normal(0, 60, self.sun.shape))
+        self.assertEqual(self.end(spread), 15360)
+
+    def test_pictures_without_clipping_all_get_the_same(self):
+        for k in (0.05, 0.4, 0.6):
+            self.assertEqual(self.end(np.minimum(self.sun * k, 15300 - self.sun % 900)), 16383)
+
+    def test_the_file_makes_up_for_it(self):
+        with tempfile.TemporaryDirectory() as d:
+            p, jpg = Path(d) / "a.dng", render.encode(np.zeros((8, 8, 3), np.uint8))
+            dng.write(p, np.zeros((300, 300, 3), np.float32), make="SONY", model="ILCE-1", xyz_cam=np.eye(3),
+                      wb=np.ones(3), flip=0, preview=(jpg, 8, 8), exposure=math.log2(1.0682))  # fmt: skip
+            self.assertIn((952).to_bytes(4, "little") + (10000).to_bytes(4, "little"), p.read_bytes()[:4096])
+
+
 class Crop(unittest.TestCase):
     def test_whole_picture_in_any_format(self):
         def crop(name, shape, tags, margin=(0, 0)):
