@@ -17,6 +17,7 @@ const guard = (f) => async (...a) => { try { fail(); await f(...a); } catch (e) 
 function el(tag, props = {}, ...kids) { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; }
 const time = (s) => s < 90 ? Math.round(s) + " s" : s < 5400 ? Math.round(s / 60) + " min" : (s / 3600).toFixed(1).replace(".", ",") + " h";
 
+const denoisers = () => models.filter((m) => !m.enlarges);
 const settings = () => ({
   model: $("model").value, auto_strength: $("auto_strength").checked, luma: +$("luma").value, chroma: +$("chroma").value,
   sharpen: $("sharpen").value, lens: $("lens").checked, hot_pixels: $("hot_pixels").checked, jpeg: $("jpeg").checked, device: $("device").value || "cpu", threads: +$("threads").value });
@@ -31,11 +32,11 @@ function paint() {
 }
 
 // ---- where to compute
-async function loadDevices(wanted, watchDevice) {
+async function loadDevices(wanted, watchDevice, enlargeDevice) {
   devices = (await call("devices")).devices;
   $("device").replaceChildren(...devices.map((d) => el("option", { value: d.id, textContent: d.ok ? d.name : d.name + " (nicht verfügbar)", disabled: !d.ok })));
-  $("wdevice").replaceChildren(...[...$("device").options].map((o) => o.cloneNode(true)));
-  for (const [id, w] of [["device", wanted], ["wdevice", watchDevice]]) {
+  for (const id of ["wdevice", "udevice"]) $(id).replaceChildren(...[...$("device").options].map((o) => o.cloneNode(true)));
+  for (const [id, w] of [["device", wanted], ["wdevice", watchDevice], ["udevice", enlargeDevice]]) {
     $(id).value = devices.some((d) => d.id === w && d.ok) ? w : "cpu"; $(id + "-row").hidden = devices.length < 2;
   }
   drawDevice();
@@ -58,12 +59,13 @@ $("measure").onclick = guard(async () => {
   } finally { $("measure").disabled = false; }
 });
 
-const TABS = ["batch", "watch", "compare", "models"];
+const TABS = ["batch", "watch", "compare", "enlarge", "models"];
 function tab(name) {
   for (const t of TABS) {
     $("view-" + t).hidden = t !== name;
     $("tab-" + t).setAttribute("aria-selected", t === name);
   }
+  $("settings").hidden = name === "enlarge"; // it is about RAW files
   if (name === "compare" && files.length && !preview) guard(loadPreview)();
 }
 for (const t of TABS) $("tab-" + t).onclick = () => tab(t);
@@ -106,25 +108,30 @@ $("go").onclick = guard(async () => {
 $("stop").onclick = guard(async () => { $("stop").disabled = true; await call("stop"); });
 $("show").onclick = guard(() => call("open", { path: $("show").dataset.path }));
 
+// by the clock, since two pictures can be in work at once; skipped ones cost nothing.
+// `share`: from how much of a picture on there is an estimate; `size`: what counts a picture
+function summary(b, now, share = 0.1, size = () => 1) {
+  const count = (st) => b.items.filter((i) => i.state === st).length;
+  const open = b.items.filter((i) => ["wartet", "läuft"].includes(i.state));
+  const work = b.items.reduce((a, i) => a + size(i) * (i.seconds ? 1 : i.state === "läuft" ? i.progress : 0), 0);
+  const per = work > share ? (now - b.started) / work : 0;
+  const left = per * open.reduce((a, i) => a + size(i) * (1 - i.progress), 0);
+  return b.message ? b.message : b.running
+    ? `${b.items.length - open.length} von ${b.items.length} erledigt` + (per ? `, noch etwa ${time(left)}` : "")
+    : [`${count("fertig")} fertig`, count("übersprungen") && `${count("übersprungen")} übersprungen`, count("Fehler") && `${count("Fehler")} mit Fehler`, count("abgebrochen") && `${count("abgebrochen")} abgebrochen`].filter(Boolean).join(", ") + (count("fertig") > 1 ? ` in ${time(b.finished - b.started)}` : "") + ` → ${b.out}`;
+}
 async function poll() {
   const s = await call("status"), b = s.batch, was = running;
   running = b.running;
   downloads(s.downloads); $("doing").textContent = s.doing; $("doing").hidden = !s.doing;
-  drawWatch(s.watch);
+  drawWatch(s.watch); drawEnlarge(s);
   if (!b.items.length || (!running && !was)) return;
   const done = b.items.reduce((a, i) => a + (["wartet", "läuft"].includes(i.state) ? i.progress : 1), 0);
   const count = (st) => b.items.filter((i) => i.state === st).length;
   $("go").hidden = running; $("stop").hidden = !running; if (!running) $("stop").disabled = false;
   $("total").hidden = !running; $("total").value = done / b.items.length;
   $("show").hidden = !init.local || !count("fertig"); $("show").dataset.path = b.out;
-  // by the clock, since two pictures can be in work at once; skipped ones cost nothing
-  const open = b.items.filter((i) => ["wartet", "läuft"].includes(i.state));
-  const work = b.items.reduce((a, i) => a + (i.seconds ? 1 : i.state === "läuft" ? i.progress : 0), 0);
-  const per = work > 0.1 ? (s.now - b.started) / work : 0;
-  const left = per * open.reduce((a, i) => a + 1 - i.progress, 0);
-  $("summary").textContent = b.message ? b.message : running
-    ? `${b.items.length - open.length} von ${b.items.length} erledigt` + (per ? `, noch etwa ${time(left)}` : "")
-    : [`${count("fertig")} fertig`, count("übersprungen") && `${count("übersprungen")} übersprungen`, count("Fehler") && `${count("Fehler")} mit Fehler`, count("abgebrochen") && `${count("abgebrochen")} abgebrochen`].filter(Boolean).join(", ") + (count("fertig") > 1 ? ` in ${time(b.finished - b.started)}` : "") + ` → ${b.out}`;
+  $("summary").textContent = summary(b, s.now);
   const key = JSON.stringify(b.items);
   if (key !== listKey) {
     listKey = key;
@@ -164,6 +171,58 @@ $("won").onclick = guard(async () => {
 });
 $("wnow").onclick = guard(async () => { await call("look"); await poll(); });
 $("woff").onclick = guard(async () => { await call("watch", { on: false }); await poll(); });
+
+// ---- enlarging
+let pictures = [], enlarging = false, enlargeKey = "", pictureNo = 0;
+const wantEnlarge = () => ({ source: $("usource").value.trim(), out: $("uout").value.trim(), existing: $("uexisting").value,
+  settings: { model: $("umodel").value, scale: +$("uscale").value, format: $("uformat").value, device: $("udevice").value || "cpu", threads: +$("threads").value } });
+const pixels = (s) => s ? `${s[0]} × ${s[1]}` : "";
+async function readPictures() {
+  const n = ++pictureNo, q = wantEnlarge();
+  pictures = []; drawPictures();
+  if (!q.source) return;
+  if (!enlarging) $("usummary").textContent = "Bilder werden gelesen …";
+  try {
+    const d = await call("pictures", q);
+    if (n !== pictureNo) return;
+    pictures = d.files; pictures.out = d.out;
+  } finally { if (n === pictureNo) drawPictures(); }
+}
+function drawPictures() {
+  const m = models.find((m) => m.id === $("umodel").value), k = +$("uscale").value;
+  $("umodel-note").textContent = m ? m.note.replace("Zum Vergrößern: ", "").replace(/^./, (c) => c.toUpperCase()) : "";
+  if (enlarging) return;
+  enlargeKey = "";
+  $("ugo").disabled = !pictures.length; $("ushow").hidden = true;
+  $("usummary").textContent = pictures.length ? `${pictures.length} Bild${pictures.length > 1 ? "er" : ""} → ${pictures.out}` : "Noch nichts gewählt";
+  $("ulist").replaceChildren(...(pictures.length ? [table(pictures.map((p) => [p.name, pixels(p.size), p.size ? `${pixels(p.size.map((x) => x * k))} (${(p.size[0] * p.size[1] * k * k / 1e6).toFixed(p.size[0] * p.size[1] * k * k < 1e7 ? 1 : 0).replace(".", ",")} MP)` : ""]), ["Datei", "Jetzt", "Danach"])] : []));
+}
+function drawEnlarge(s) {
+  const b = s.enlarge, was = enlarging;
+  enlarging = b.running;
+  if (!b.items.length || (!enlarging && !was)) return;
+  $("ugo").hidden = enlarging; $("ustop").hidden = !enlarging; if (!enlarging) $("ustop").disabled = false;
+  $("utotal").hidden = !enlarging; $("utotal").value = b.items.reduce((a, i) => a + (["wartet", "läuft"].includes(i.state) ? i.progress : 1), 0) / b.items.length;
+  $("ushow").hidden = enlarging || !init.local || !b.items.some((i) => i.state === "fertig"); $("ushow").dataset.path = b.out;
+  $("usummary").textContent = summary(b, s.now, 0.03);
+  $("ugo").disabled = !pictures.length;
+  const key = JSON.stringify(b.items);
+  if (key === enlargeKey) return;
+  enlargeKey = key;
+  $("ulist").replaceChildren(table(b.items.map((i) => {
+    const d = devices.length > 1 && devices.find((d) => d.id === i.device), m = models.find((m) => m.id === i.model);
+    return [i.name, row(i)[1], m ? [m.name, pixels(i.size), d && d.name.replace(/ \(.*/, "")].filter(Boolean).join(", ") : "", i.seconds ? time(i.seconds) : ""];
+  }), ["Datei", "Status", "Modell, Größe", "Zeit"]));
+}
+$("ugo").onclick = guard(async () => {
+  const m = models.find((m) => m.id === $("umodel").value);
+  if (!m.ready) { tab("models"); throw new Error("Bitte zuerst laden: " + m.name); }
+  await call("enlarge", wantEnlarge()); enlarging = true; await poll();
+});
+$("ustop").onclick = guard(async () => { $("ustop").disabled = true; await call("stop", { what: "enlarge" }); });
+$("ushow").onclick = guard(() => call("open", { path: $("ushow").dataset.path }));
+for (const id of ["usource", "uout"]) $(id).onchange = guard(readPictures);
+for (const id of ["umodel", "uscale"]) $(id).onchange = drawPictures;
 
 // ---- comparison
 let previewNo = 0, previewing = Promise.resolve();
@@ -206,7 +265,7 @@ function drag(view) {
 const place = () => document.querySelectorAll("#results img").forEach((i) => { i.style.transform = `translate(${pan[0]}px,${pan[1]}px)`; });
 $("compare").onclick = guard(async () => {
   const n = ++comparing; pan = [0, 0]; $("compare").disabled = true;
-  const todo = [{ id: "original", name: "Original" }, ...models.filter((m) => m.ready)];
+  const todo = [{ id: "original", name: "Original" }, ...denoisers().filter((m) => m.ready)];
   const views = todo.map((m) => { const v = el("div", { className: "view", textContent: "wartet" }), c = el("span"); drag(v); return { m, v, c, f: el("figure", {}, v, el("figcaption", {}, m.name, c)) }; });
   $("results").replaceChildren(...views.map((x) => x.f));
   try {
@@ -245,27 +304,34 @@ function drawModels() {
 // ---- folder browser
 let target = "folder", here = null;
 async function browse(path) {
-  const d = await call("browse", { path });
+  const d = await call("browse", { path, pictures: target === "usource" });
   here = d; $("bpath").textContent = d.path || (init.local ? "Dieser Computer" : "Eingebundene Ordner"); $("up").disabled = d.parent === null; $("bok").disabled = !d.path;
-  $("braws").textContent = d.path ? `${d.raws} RAW-Dateien hier` : "";
-  $("dirs").replaceChildren(...(d.dirs.length ? d.dirs.map((x) => el("li", {}, el("button", { type: "button", textContent: x.name, onclick: guard(() => browse(x.path)) }))) : [el("li", { className: "hint", textContent: "Keine Unterordner" })]));
+  $("braws").textContent = d.path ? target === "usource" ? `${d.pictures.length} Bilder hier. Eins anklicken oder den ganzen Ordner nehmen` : `${d.raws} RAW-Dateien hier` : "";
+  $("dirs").replaceChildren(...(d.dirs.length ? d.dirs.map((x) => el("li", {}, el("button", { type: "button", textContent: x.name, onclick: guard(() => browse(x.path)) }))) : d.pictures.length ? [] : [el("li", { className: "hint", textContent: "Keine Unterordner" })]),
+    ...d.pictures.map((x) => el("li", {}, el("button", { type: "button", className: "file", textContent: x.name, onclick: guard(() => take(x.path)) }))));
   $("dirs").scrollTop = 0;
 }
 document.querySelectorAll("[data-browse]").forEach((b) => b.onclick = guard(async () => {
-  target = b.dataset.browse; $("btitle").textContent = { folder: "RAW-Ordner wählen", wfolder: "Ordner zum Überwachen wählen" }[target] || "Zielordner wählen";
-  try { await browse($(target).value.trim() || $(target[0] === "w" ? "wfolder" : "folder").value.trim()); } catch { await browse(""); }
+  target = b.dataset.browse; $("btitle").textContent = { folder: "RAW-Ordner wählen", wfolder: "Ordner zum Überwachen wählen", usource: "Bild oder Ordner wählen" }[target] || "Zielordner wählen";
+  const near = $(target).value.trim() || $({ w: "wfolder", u: "usource" }[target[0]] || "folder").value.trim();
+  // of a picture its folder
+  try { await browse(near); } catch { try { await browse(near.replace(/[\\/][^\\/]*$/, "") || ""); } catch { await browse(""); } }
   $("browser").showModal();
 }));
 $("up").onclick = guard(() => browse(here.parent));
 $("bcancel").onclick = () => $("browser").close();
-$("bok").onclick = guard(async () => { $(target).value = here.path; $("browser").close(); if (target[0] !== "w") await scan(); });
+async function take(path) {
+  $(target).value = path; $("browser").close();
+  if (target[0] === "u") await readPictures(); else if (target[0] !== "w") await scan();
+}
+$("bok").onclick = guard(() => take(here.path));
 
 $("settings").onsubmit = (e) => e.preventDefault();
 $("settings").oninput = paint;
 for (const id of ["folder", "out", "recursive"]) $(id).onchange = guard(scan);
 $("lens").onchange = $("hot_pixels").onchange = () => { preview = null; if (!$("view-compare").hidden) guard(loadPreview)(); };
 $("quit").onclick = guard(async () => {
-  if (running && !confirm("Der Stapel läuft noch. Trotzdem beenden?")) return;
+  if ((running || enlarging) && !confirm("Der Stapel läuft noch. Trotzdem beenden?")) return;
   if (!$("woff").hidden && !confirm("Danach werden neue Bilder erst beim nächsten Start von KlarRaw verarbeitet. Beenden?")) return;
   await call("quit"); document.body.replaceChildren(el("p", { textContent: "KlarRaw ist beendet. Dieses Fenster kann geschlossen werden.", style: "padding:20px" })); clearInterval(timer);
 });
@@ -274,7 +340,8 @@ let timer;
 guard(async () => {
   init = await call("init"); models = init.models;
   $("version").textContent = init.version; $("datadir").textContent = "Ablage: " + init.data; $("quit").hidden = !init.local;
-  $("model").append(el("option", { value: "auto", textContent: "Automatisch" }), ...models.map((m) => el("option", { value: m.id, textContent: m.name })));
+  $("model").append(el("option", { value: "auto", textContent: "Automatisch" }), ...denoisers().map((m) => el("option", { value: m.id, textContent: m.name })));
+  $("umodel").append(...models.filter((m) => m.enlarges).map((m) => el("option", { value: m.id, textContent: m.name })));
   $("threads").append(el("option", { value: 0, textContent: `Alle (${init.cores})` }));
   for (let i = 1; i < init.cores; i++) $("threads").append(el("option", { value: i, textContent: i }));
   const s = { ...init.defaults, ...(init.saved.settings || {}) };
@@ -283,11 +350,14 @@ guard(async () => {
   $("folder").value = init.saved.folder || ""; $("out").value = init.saved.out || ""; $("recursive").checked = !!init.saved.recursive; $("existing").value = init.saved.existing || "skip";
   const st = await call("status");
   $("wfolder").value = st.watch.folder; $("wout").value = st.watch.out; $("wevery").value = st.watch.every;
-  await loadDevices(s.device, st.watch.device);
-  paint(); drawModels();
-  running = st.batch.running;
+  const u = { source: "", out: "", existing: "skip", ...(init.saved.enlarge || {}) }, us = { model: "nerve", scale: 2, format: "jpeg", ...u.settings };
+  $("usource").value = u.source; $("uout").value = u.out; $("uexisting").value = u.existing; $("umodel").value = us.model; $("uscale").value = us.scale; $("uformat").value = us.format;
+  await loadDevices(s.device, st.watch.device, us.device);
+  paint(); drawPictures(); drawModels();
+  running = st.batch.running; enlarging = st.enlarge.running;
   timer = setInterval(() => poll().catch(fail), 1000);
-  if (!models.some((m) => m.ready)) tab("models");
+  if (!denoisers().some((m) => m.ready)) tab("models");
   if (!init.exiftool) fail(new Error("exiftool fehlt: Kameradaten werden nicht übernommen"));
   await scan().catch(fail);
+  await readPictures().catch(() => {}); // it may be long gone
 })();

@@ -1,5 +1,5 @@
 """Im Docker-Image, ohne NPU und Grafikeinheit: Laden Intels Treiber, und uebersetzt der
-NPU-Compiler die beiden Vorgabemodelle fuer die NPU der Core Ultra 100 und 200S (3720)?"""
+NPU-Compiler die Vorgabemodelle und die zum Vergroessern fuer die NPU der Core Ultra 100 und 200S (3720)?"""
 
 import ctypes
 import subprocess
@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from klarraw import devices, engines, models  # noqa: E402
+from klarraw import devices, engines, models, upscale  # noqa: E402
 
 LIB = Path("/usr/lib/x86_64-linux-gnu")
 
@@ -24,6 +24,8 @@ def main():
     for model, kind, shape in (
         ("okeinla", "bayer", (1, 4, 512, 512)),
         ("greycard-best", "xtrans", (1, 1, 1008 + 2 * engines.MARGIN, 1008 + 2 * engines.MARGIN)),
+        *((m, "x4", (1, 3, upscale.TILE, upscale.TILE)) for m in models.UPSCALERS),
+        ("nerve", "x2", (1, 3, upscale.TILE, upscale.TILE)),
     ):
         models.fetch(model)
         net = devices.ov.Core().read_model(models.weights(model, kind))

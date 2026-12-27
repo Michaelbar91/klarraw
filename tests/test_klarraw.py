@@ -13,10 +13,11 @@ from types import SimpleNamespace
 from unittest import mock
 
 import numpy as np
+from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 os.environ.setdefault("KLARRAW_DATA", tempfile.mkdtemp())
-from klarraw import devices, dng, engines, lens, pipeline, rawio, render, report, server, sharpen, watch  # noqa: E402
+from klarraw import devices, dng, engines, lens, pipeline, rawio, render, report, server, sharpen, upscale, watch  # noqa: E402
 
 
 class Dng(unittest.TestCase):
@@ -712,6 +713,162 @@ class Running(unittest.TestCase):
             self.assertEqual((saved["on"], len(saved["known"])), (False, 2))
             with self.assertRaises(server.Refused):
                 server.api_watch({"on": True, "folder": str(self.d / "Fotos_2"), "out": str(self.d)})
+
+
+
+class Net:
+    """Stands in for an enlarging network: repeats pixels, and is `off` in colour."""
+
+    def __init__(self, scale, off=0.0):
+        self.scale, self.off, self.probe = scale, off, None
+
+    def get_inputs(self):
+        return [SimpleNamespace(name="x")]
+
+    def run(self, _names, feed):
+        return [feed["x"].repeat(self.scale, 2).repeat(self.scale, 3) + np.float32(self.off)]
+
+
+class Enlarging(unittest.TestCase):
+    def setUp(self):
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        self.d = Path(t.name).resolve()
+        self.rng = np.random.default_rng(3)
+
+    def test_sixteen_bits_survive(self):
+        for shape in ((130, 211, 3), (70, 40, 1), (2100, 30, 3)):
+            x = self.rng.integers(0, 65536, shape, np.uint16)
+            upscale.write_tiff(self.d / "ü.tif", x, b"profil")
+            got, icc, note = upscale.load(self.d / "ü.tif")
+            np.testing.assert_array_equal(got, x)
+            self.assertEqual((got.dtype, icc, note), (np.uint16, b"profil", ""))
+
+    def test_sixteen_bits_of_other_programs(self):
+        """LZW: libtiff packs the bytes as a grey picture, the head is then written anew."""
+        x = self.rng.integers(0, 65536, (64, 96, 3), np.uint16)
+        x[:, 1:] = x[:, :1] + np.arange(1, 96, dtype=np.uint16)[:, None] * 7
+        for predictor in (1, 2):
+            v = x.copy()
+            if predictor == 2:
+                v[:, 1:] -= x[:, :-1]
+            Image.fromarray(v.astype("<u2").view(np.uint8).reshape(64, 576)).save(self.d / "b.tif", compression="tiff_lzw")
+            with Image.open(self.d / "b.tif") as im:
+                t, data = dict(im.tag_v2), (self.d / "b.tif").read_bytes()
+            e, many = dng._entry, lambda v: list(v) if isinstance(v, tuple) else [v]
+            head = lambda by: dng._ifd([  # noqa: E731
+                e(256, 4, [96]), e(257, 4, [64]), e(258, 3, [16] * 3), e(259, 3, [5]), e(262, 3, [2]), e(277, 3, [3]),
+                e(273, 4, [o + by for o in many(t[273])]), e(278, 4, many(t[278])), e(279, 4, many(t[279])), e(317, 3, [predictor])], 8)  # fmt: skip
+            by = 8 + len(head(0))
+            (self.d / "c.tif").write_bytes(b"II*\0\x08\0\0\0" + head(by) + data)
+            np.testing.assert_array_equal(upscale.load(self.d / "c.tif")[0], x)
+
+    def test_pictures_stand_upright(self):
+        x = np.zeros((40, 60, 3), np.uint8)
+        x[:10, :20] = 255  # top left
+        for turn in range(1, 9):
+            exif = Image.Exif()
+            exif[274] = turn
+            Image.fromarray(x).save(self.d / "a.png", exif=exif)
+            from PIL import ImageOps
+
+            with Image.open(self.d / "a.png") as im:
+                want = np.asarray(ImageOps.exif_transpose(im))
+            got = upscale.load(self.d / "a.png")[0]
+            np.testing.assert_array_equal(got, want)
+            self.assertEqual(upscale.size(self.d / "a.png"), got.shape[1::-1])
+
+    def test_what_does_not_go_is_said(self):
+        (self.d / "a.jpg").write_text("kein Bild")
+        Image.new("RGB", (300, 300)).save(self.d / "b.jpg")
+        (self.d / "b.jpg").write_bytes((self.d / "b.jpg").read_bytes()[:900])
+        Image.new("CMYK", (30, 30)).save(self.d / "c.jpg")
+        Image.new("F", (30, 30)).save(self.d / "d.tif")
+        for n in "a.jpg", "b.jpg", "c.jpg", "d.tif":
+            with self.assertRaises(rawio.Unsupported, msg=n):
+                upscale.load(self.d / n)
+        upscale.check(8640, 5760, 2)
+        with self.assertRaisesRegex(rawio.Unsupported, "2-fach"):
+            upscale.check(8640, 5760, 4)
+        with self.assertRaises(ValueError):
+            upscale.Settings.of({"model": "okeinla"})
+
+    def test_tiles_join_without_a_trace(self):
+        for shape in ((1, 1, 3), (500, 243, 3), (240, 700, 1)):
+            x = self.rng.integers(60, 190, shape, np.uint8)
+            y = upscale.enlarge(x, Net(2), 2, False)
+            np.testing.assert_array_equal(y, x.repeat(2, 0).repeat(2, 1))
+        # a network for x4 serves for x2, with 16 bits out of 8; its shift in colour goes
+        x = np.full((300, 300, 3), (100, 120, 140), np.uint8)
+        y = upscale.enlarge(x, Net(4, 0.03), 2, True)
+        self.assertEqual((y.shape, y.dtype), ((600, 600, 3), np.uint16))
+        self.assertLess(np.abs(y.astype(float) / 257 - (100, 120, 140)).max(), 0.02)
+
+    def until(self, what):
+        end = time.time() + 10
+        while not what():
+            self.assertLess(time.time(), end)
+            time.sleep(0.01)
+
+    def test_folder_or_picture_to_result(self):
+        def run(source, **settings):
+            server.api_enlarge({"source": str(source), "settings": settings, "existing": settings.pop("existing", "skip")})
+            self.until(lambda: not server.ENLARGE.state["running"])
+            return [i["state"] for i in server.ENLARGE.state["items"]]
+
+        gray = Image.new("RGB", (30, 20), "gray")
+        for n in "a.jpg", "a.png", "ß 1.TIF", "alt-2x.jpg", ".versteckt.jpg":
+            gray.save(self.d / n)
+        (self.d / "b.jpg").write_text("kein Bild")
+        (self.d / "c.ARW").write_bytes(b"x")
+        out = self.d / "KlarRaw"
+        with mock.patch.object(engines, "session", lambda m, k, *a: Net(int(k[1]))), mock.patch.object(server, "loaded", lambda need: None):
+            self.assertEqual([p["name"] for p in server.api_pictures({"source": str(self.d)})["files"]], ["a.jpg", "a.png", "b.jpg", "ß 1.TIF"])
+            self.assertEqual(run(self.d), ["fertig", "fertig", "Fehler", "fertig"])
+            self.assertEqual(sorted(p.name for p in out.iterdir()), ["Teils mit Fehlern.txt", "a-2x-2.jpg", "a-2x.jpg", "ß 1-2x.jpg"])
+            with Image.open(out / "a-2x.jpg") as im:
+                self.assertEqual(im.size, (60, 40))
+            self.assertEqual(run(self.d / "a.jpg"), ["übersprungen"])
+            self.assertEqual(run(self.d / "a.jpg", existing="number"), ["fertig"])
+            self.assertTrue((out / "a-2x-3.jpg").exists())
+            self.assertEqual(run(self.d / "a.jpg", scale=4, format="tiff"), ["fertig"])
+            self.assertEqual(upscale.load(out / "a-4x.tif")[0].shape, (80, 120, 3))
+            self.assertIn("a.jpg (4x)", (out / "Teils mit Fehlern.txt").read_text("utf-8-sig"))
+            for bad in "c.ARW", "fehlt.jpg":
+                with self.assertRaises(server.Refused):
+                    server.api_pictures({"source": str(self.d / bad)})
+            # what was chosen is kept, beside the settings of the batch
+            server.save({"folder": "x"})
+            self.assertEqual((server.saved()["folder"], server.saved()["enlarge"]["settings"]["scale"]), ("x", 4))
+
+    def test_waits_its_turn_and_can_be_stopped(self):
+        Image.new("RGB", (30, 20)).save(self.d / "a.png")
+        done = []
+
+        def process(src, dst, settings, progress, stop):
+            self.until(stop)
+            done.append(src.name)
+            raise engines.Stopped
+
+        with mock.patch.object(server, "loaded", lambda need: None), mock.patch.object(upscale, "process", process):
+            state = lambda: server.ENLARGE.state  # noqa: E731
+            with server.BUSY:
+                server.api_enlarge({"source": str(self.d)})
+                self.until(lambda: state()["message"].startswith("Wartet"))
+                with self.assertRaises(server.Refused):
+                    server.heavy()
+                server.api_stop({"what": "enlarge"})
+                self.until(lambda: not state()["running"])
+            self.assertEqual(([i["state"] for i in state()["items"]], state()["message"], done), (["abgebrochen"], "", []))
+            server.api_enlarge({"source": str(self.d)})
+            self.until(lambda: state()["items"][0]["state"] == "läuft")
+            self.assertTrue(server.batching())
+            server.api_stop({})  # the other batch's button
+            self.assertTrue(state()["running"])
+            server.api_stop({"what": "enlarge"})
+            self.until(lambda: not state()["running"])
+            self.assertEqual((state()["items"][0]["state"], done), ("abgebrochen", ["a.png"]))
+            self.assertFalse(server.BUSY.locked())
 
 
 if __name__ == "__main__":

@@ -126,6 +126,8 @@ class Session:
     """What the engines need of onnxruntime's InferenceSession, on any of the devices. `max` is
     the NPU with the CPU beside it."""
 
+    probe = None  # what the device proves itself on, instead of its first tile
+
     def __init__(self, weights, device="cpu", threads=0):
         self.weights, self.device, self.threads = weights, device, threads
         self.problem = ""
@@ -154,7 +156,7 @@ class Session:
         device = "npu" if self.device == "max" else self.device
         doing = f"Modell wird für die {NAMES[device]} vorbereitet, beim ersten Mal kann das eine Weile dauern"
         try:
-            test = structured(x)
+            test = structured(x if self.probe is None else self.probe)
             want = self._on_cpu(test)
             if self.device != "max":
                 self._cpu = {}  # not needed again

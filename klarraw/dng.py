@@ -152,6 +152,17 @@ def read_tags(path):
         return {}
 
 
+def copy_all(src, dst):
+    """For a picture that stays what it was, only larger: all its data but those on size and
+    direction, and the small previews. -> an error text, or None."""
+    return _problem(_run(
+        ["-q", "-q", "-m", "-overwrite_original", "-TagsFromFile", str(src), "-all:all",
+         "--Orientation", "--XMP-tiff:all", "--IFD1:all", "--ThumbnailImage", "--PreviewImage", "--MPF:all", "--JFIF:all",
+         "--ICC_Profile:all", "--ExifImageWidth", "--ExifImageHeight", "--IFD0:Software", "--XResolution", "--YResolution",
+         "--ResolutionUnit", str(dst)]
+    ))  # fmt: skip
+
+
 def copy_exif(src, dst):
     """Carry the shooting data over; everything about the pixel layout stays ours.
     -> an error text, or None."""
@@ -162,6 +173,10 @@ def copy_exif(src, dst):
          "--ExifImageWidth", "--ExifImageHeight", "--ColorSpace", "--CFAPattern", "--PreviewImage",
          "--InteropIFD:all", str(dst)]
     )  # fmt: skip
+    return _problem(r)
+
+
+def _problem(r):
     if r is None:
         return "exiftool fehlt"
     if r.returncode:

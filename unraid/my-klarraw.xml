@@ -17,7 +17,7 @@
   <Config Name="Bilder" Target="/bilder" Default="" Mode="rw" Description="Ordner oder Freigabe mit den RAW-Dateien, zum Beispiel /mnt/user/Fotos. Die Ergebnisse kommen in einen Unterordner KlarRaw; Originale werden nie geändert." Type="Path" Display="always" Required="true" Mask="false"></Config>
   <Config Name="Ausgabe (freiwillig)" Target="/ausgabe" Default="" Mode="rw" Description="Anderer Ort für die Ergebnisse. Dann kann „Bilder“ auf nur lesen stehen." Type="Path" Display="always" Required="false" Mask="false"></Config>
   <Config Name="Weboberfläche" Target="8750" Default="8750" Mode="tcp" Description="Port im Heimnetz" Type="Port" Display="always" Required="true" Mask="false">8750</Config>
-  <Config Name="Daten" Target="/daten" Default="/mnt/user/appdata/klarraw" Mode="rw" Description="Modelle (bis 350 MB) und Einstellungen" Type="Path" Display="advanced" Required="true" Mask="false">/mnt/user/appdata/klarraw</Config>
+  <Config Name="Daten" Target="/daten" Default="/mnt/user/appdata/klarraw" Mode="rw" Description="Modelle (bis 450 MB) und Einstellungen" Type="Path" Display="advanced" Required="true" Mask="false">/mnt/user/appdata/klarraw</Config>
   <Config Name="PUID" Target="PUID" Default="99" Mode="" Description="Benutzer der Ergebnisse, 99 = nobody" Type="Variable" Display="advanced" Required="true" Mask="false">99</Config>
   <Config Name="PGID" Target="PGID" Default="100" Mode="" Description="Gruppe der Ergebnisse, 100 = users" Type="Variable" Display="advanced" Required="true" Mask="false">100</Config>
   <Config Name="KLARRAW_HOSTS" Target="KLARRAW_HOSTS" Default="" Mode="" Description="Nur hinter einem Reverse Proxy: dessen Namen, durch Komma getrennt" Type="Variable" Display="advanced" Required="false" Mask="false"></Config>

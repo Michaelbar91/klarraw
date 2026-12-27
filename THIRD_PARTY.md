@@ -6,6 +6,8 @@ Modelle (nicht enthalten, werden von der Quelle geladen):
 - Greycard, GPL-3.0, https://github.com/jessolmstead/greycard (Aufbereitung der Eingaben danach nachgebaut)
 - RawNIND in der Fassung von darktable, GPL-3.0, https://github.com/trougnouf/rawnind_jddc und
   https://github.com/darktable-org/darktable-ai
+- NERVE von Philip Hofmann, Apache-2.0, https://huggingface.co/Phips/NERVE
+- 4xNomos2_hq_mosr und 4xNomosWebPhoto_esrgan von Philip Hofmann, CC-BY-4.0, https://github.com/Phhofm/models
 
 Das Schärfen folgt der Idee des „Capture Sharpening“ von RawTherapee und darktable (Ingo Weyrich, GPL-3.0);
 der Code ist neu geschrieben. Die Bedeutung der Sony- und Fujifilm-Korrekturdaten stammt aus darktable

@@ -19,7 +19,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import __version__, devices, dng, engines, models, native, pipeline, rawio, render, report, watch
+from . import __version__, devices, dng, engines, models, native, pipeline, rawio, render, report, upscale, watch
 
 WEB = Path(__file__).with_name("web")
 COMPARE = 832  # side of the compared crop
@@ -106,8 +106,13 @@ def awake(on):
         ctypes.windll.kernel32.SetThreadExecutionState(0x80000001 if on else 0x80000000)
 
 
+def picture(p):
+    """A finished picture for enlarging, not one of our enlarged ones."""
+    return p.suffix.lower() in upscale.KINDS and not p.name.startswith(".") and not re.search(r"-[24]x(-\d+)?\.(jpg|tif)$", p.name, re.I)
+
+
 class Batch:
-    """One batch at a time, on one thread."""
+    """One batch at a time, on one thread. What it does with its items is up to `work`."""
 
     def __init__(self):
         self.lock = threading.Lock()
@@ -115,7 +120,7 @@ class Batch:
         self.thread = None
         self.state = {"running": False, "items": [], "message": ""}
 
-    def start(self, files, src, out, settings, existing):
+    def start(self, files, src, out, work):
         with self.lock:
             if self.thread and self.thread.is_alive():
                 raise Refused("Es läuft bereits ein Stapel")
@@ -125,26 +130,37 @@ class Batch:
                 "items": [{"name": str(p.relative_to(src)), "state": "wartet", "progress": 0} for p in files],
             }  # fmt: skip
             self.thread = threading.Thread(
-                target=self._run, args=(files, src, out, settings, existing), daemon=True
+                target=self._run, args=(work,), daemon=True
             )
             self.thread.start()
 
-    def _run(self, files, src, out, settings, existing):
-        def jobs():
-            for path, item in zip(files, self.state["items"]):
-                yield path, out / path.relative_to(src).parent / f"{path.stem}-KlarRaw.dng", item
-
+    def _run(self, work):
+        items = self.state["items"]
         try:
-            if WATCH.state["running"]:
-                self.state["message"] = "Wartet, bis die Überwachung ihr Bild fertig hat"
-            with BUSY:
+            while not BUSY.acquire(timeout=0.3):
+                if self.stop.is_set():
+                    for i in items:
+                        i["state"] = "abgebrochen"
+                    return
+                self.state["message"] = "Wartet, bis die Überwachung ihr Bild fertig hat" if WATCH.state["running"] else "Wartet, bis die laufende Berechnung fertig ist"
+            try:
                 self.state.update(message="", started=time.time())
                 with working():
-                    carry_out(jobs(), settings, self.stop.is_set, existing)
+                    work(items, self.stop.is_set)
+            finally:
+                BUSY.release()
+        except Exception as e:
+            log(traceback.format_exc())
+            self.state["message"] = f"Unerwarteter Fehler: {e}"
         finally:
+            self.state["message"] = "" if self.state["message"].startswith("Wartet") else self.state["message"]
             self.state["finished"] = time.time()
             self.state["running"] = False
             WATCH.wake.set()
+
+
+def batching():
+    return BATCH.state["running"] or ENLARGE.state["running"]
 
 
 @contextmanager
@@ -226,6 +242,44 @@ def carry_out(jobs, settings, stop, existing="skip", done=lambda path, item: Non
                 log(f"Bericht in {folder}: {e}")
 
 
+def enlarge(files, out, items, settings, existing, stop):
+    """The finished pictures one after the other, and the text file on them."""
+    taken, reports = set(), {}
+    for path, item in zip(files, items):
+        folder = out or beside(path)
+        dst, n = folder / (path.stem + settings.suffix), 2
+        if stop():
+            item["state"] = "abgebrochen"
+        elif existing == "skip" and dst.exists() and dst not in taken:
+            item.update(state="übersprungen", progress=1, note="Ergebnis gibt es schon")
+        else:
+            # one.jpg and one.tif would have the same result
+            while dst in taken or existing == "number" and dst.exists():
+                dst = dst.with_stem(f"{path.stem}-{settings.scale}x-{n}")
+                n += 1
+            taken.add(dst)
+            item.update(state="läuft", started=time.time())
+            with told(path, item):
+                dims = upscale.size(path)
+                if dims and free_memory(upscale.need(*dims, settings)) < upscale.need(*dims, settings):
+                    raise MemoryError
+                r = upscale.process(path, dst, settings, lambda d, t, i=item: i.update(progress=round(d / t * 0.95, 3)), stop)
+                notes = [r["problem"], r["hint"], r["warning"] and f"Metadaten nicht übernommen: {r['warning']}"]
+                item.update(state="fertig", progress=1, out=str(dst), note=". ".join(n for n in notes if n), **r)
+        item["ended"] = time.time()
+        reports.setdefault(folder, {})[f"{path.name} ({settings.scale}x)"] = item
+    for folder, done in reports.items():
+        try:
+            report.write(folder, done)
+        except OSError as e:
+            log(f"Bericht in {folder}: {e}")
+
+
+def beside(path):
+    """Where results go when no folder is given."""
+    return path.parent if path.parent.name == "KlarRaw" else path.parent / "KlarRaw"
+
+
 @contextmanager
 def told(path, item):
     """What went wrong with a picture goes into its item. `again`: it is worth another try."""
@@ -245,8 +299,8 @@ def told(path, item):
         item.update(state="Fehler", note=str(e) or type(e).__name__)
 
 
-def room(pixels, folder="/sys/fs/cgroup"):
-    """Is there memory for a second picture of this size beside the first?"""
+def free_memory(unknown, folder="/sys/fs/cgroup"):
+    """Bytes there are for the program, or `unknown`."""
     free = []
     try:
         free.append(int(re.search(r"MemAvailable:\s+(\d+)", Path("/proc/meminfo").read_text())[1]) * 1024)
@@ -256,7 +310,12 @@ def room(pixels, folder="/sys/fs/cgroup"):
             free.append(int(limit) - int(Path(folder, "memory.current").read_text()) + cache)
     except (OSError, TypeError, ValueError):
         pass
-    return not free or min(free) > ROOM * pixels
+    return min(free, default=unknown)
+
+
+def room(pixels, folder="/sys/fs/cgroup"):
+    """Is there memory for a second picture of this size beside the first?"""
+    return free_memory(ROOM * pixels + 1, folder) > ROOM * pixels
 
 
 ROOM = 45  # bytes per pixel, see the memory taken by pipeline.begin
@@ -353,7 +412,7 @@ class Watch:
                     self._look()
                 ready = self._ready()
                 self.state["message"] = ""
-                if ready and not BATCH.state["running"]:
+                if ready and not batching():
                     if self._work():
                         self.next = 0.0  # whoever copies pictures often copies more
                     pause = 1
@@ -365,7 +424,7 @@ class Watch:
                 log(traceback.format_exc())
                 self.state["message"] = f"Unerwarteter Fehler: {e}"
                 self.next = time.monotonic() + self.state["every"] * 60
-            if BATCH.state["running"]:
+            if batching():
                 continue  # its end wakes us
             due = self.ledger.due()
             pause = max(self.next - time.monotonic(), 0.05)
@@ -404,7 +463,7 @@ class Watch:
         """The new pictures. Ends when there are none, when the settings change, and for a batch
         someone has started."""
         given = set()
-        while self.state["on"] and version == self.version and not BATCH.state["running"]:
+        while self.state["on"] and version == self.version and not batching():
             ready = [p for p in self._ready() if p not in given]
             self.state["waiting"] = max(len(ready) - 1, 0)
             if not ready:
@@ -452,6 +511,7 @@ class Downloads:
 
 BUSY = threading.Lock()  # one heavy computation at a time
 BATCH = Batch()
+ENLARGE = Batch()
 WATCH = Watch()
 DOWNLOADS = Downloads()
 IMAGES = OrderedDict()  # finished JPEGs of the comparison
@@ -500,7 +560,7 @@ def turn(u, v, flip):
 def heavy():
     if WATCH.state["running"]:
         raise Refused("Die Überwachung rechnet gerade, bitte später noch einmal")
-    if BATCH.state["running"] or not BUSY.acquire(timeout=0.2):
+    if batching() or not BUSY.acquire(timeout=0.2):
         raise Refused("Gerade wird gerechnet, bitte kurz warten")
     _used[0] = time.monotonic()
 
@@ -559,10 +619,10 @@ def api_browse(q):
                 for n, label in (("Pictures", "Bilder"), ("Desktop", "Desktop"), ("Downloads", "Downloads")):
                     if (Path.home() / n).is_dir():
                         places.append({"name": label, "path": str(Path.home() / n)})
-            return {"path": "", "parent": None, "raws": 0,
+            return {"path": "", "parent": None, "raws": 0, "pictures": [],
                     "dirs": places + [{"name": str(r), "path": str(r)} for r in rs]}  # fmt: skip
     p = allowed(path)
-    dirs, raws = [], 0
+    dirs, raws, pictures = [], 0, []
     try:
         with os.scandir(p) as it:
             for e in it:
@@ -572,6 +632,8 @@ def api_browse(q):
                             dirs.append({"name": e.name, "path": e.path})
                     elif is_raw(Path(e.name)):
                         raws += 1
+                    elif q.get("pictures") and picture(Path(e.name)):
+                        pictures.append({"name": e.name, "path": e.path})
                 except OSError:
                     continue
     except PermissionError as e:
@@ -581,7 +643,7 @@ def api_browse(q):
     at_root = p in roots()
     parent = None if at_root and len(roots()) == 1 else ("" if at_root or p.parent == p else str(p.parent))
     return {"path": str(p), "parent": parent, "raws": raws,
-            "dirs": sorted(dirs, key=lambda d: d["name"].lower())}  # fmt: skip
+            "pictures": sorted(pictures, key=lambda d: d["name"].lower()), "dirs": sorted(dirs, key=lambda d: d["name"].lower())}  # fmt: skip
 
 
 def _source(q):
@@ -601,9 +663,17 @@ def api_files(q):
 
 def ready_to_go(settings, out):
     need = ["okeinla", "greycard-best"] if settings.model == "auto" else [settings.model]
+    loaded(need)
+    writable(out)
+
+
+def loaded(need):
     missing = [m["name"] for m in models.status() if m["id"] in need and not m["ready"]]
     if missing:
         raise Refused("Bitte zuerst laden: " + ", ".join(missing))
+
+
+def writable(out):
     try:
         out.mkdir(parents=True, exist_ok=True)
         probe = out / ".klarraw-test"
@@ -646,21 +716,65 @@ def api_start(q):
         raise Refused("Keine RAW-Dateien in diesem Ordner")
     ready_to_go(st, out)
     save(q)
-    BATCH.start(files, src, out, st, q.get("existing", "skip"))
+
+    def work(items, stop):
+        jobs = ((p, out / p.relative_to(src).parent / f"{p.stem}-KlarRaw.dng", i) for p, i in zip(files, items))
+        carry_out(jobs, st, stop, q.get("existing", "skip"))
+
+    BATCH.start(files, src, out, work)
     return {"count": len(files), "out": str(out)}
 
 
+def _pictures(q):
+    """-> the pictures chosen, their folder, and the folder for the results if one is given"""
+    src = allowed(q["source"])
+    out = allowed(q["out"]) if q.get("out") else None
+    if src.is_dir():
+        files = sorted((p for p in src.iterdir() if picture(p) and p.is_file()), key=lambda p: p.name.lower())
+        if not files:
+            raise Refused("Hier liegen keine Bilder als JPEG, TIFF, PNG oder WebP")
+        return files, src, out
+    if not src.is_file():
+        raise Refused("Dieses Bild oder diesen Ordner gibt es nicht")
+    if is_raw(src):
+        raise Refused("RAW und DNG bitte erst entwickeln, zum Beispiel in Lightroom, und als TIFF oder JPEG speichern")
+    if src.suffix.lower() not in upscale.KINDS:
+        raise Refused("Möglich sind JPEG, TIFF, PNG und WebP")
+    return [src], src.parent, out
+
+
+def api_pictures(q):
+    files, _, out = _pictures(q)
+    sizes = [upscale.size(p) if i < 200 else None for i, p in enumerate(files)]  # opens each file
+    return {"out": str(out or beside(files[0])), "files": [
+        {"name": p.name, "mb": round(p.stat().st_size / 1e6, 1), "size": s} for p, s in zip(files, sizes)]}  # fmt: skip
+
+
+def api_enlarge(q):
+    files, src, out = _pictures(q)
+    try:
+        st = upscale.Settings.of(q.get("settings"))
+    except (TypeError, ValueError) as e:
+        raise Refused("Unbekannte Einstellung") from e
+    loaded([st.model])
+    writable(out or beside(files[0]))
+    existing = q.get("existing", "skip")
+    remember(enlarge={"source": q["source"], "out": q.get("out", ""), "existing": existing, "settings": asdict(st)})
+    ENLARGE.start(files, src, out or beside(files[0]), lambda items, stop: enlarge(files, out, items, st, existing, stop))
+    return {"count": len(files)}
+
+
 def api_stop(q):
-    BATCH.stop.set()
+    (ENLARGE if q.get("what") == "enlarge" else BATCH).stop.set()
     return {}
 
 
 def api_status(q):
-    return {"batch": BATCH.state, "now": time.time(), "doing": devices.doing, "watch": WATCH.state, "downloads": DOWNLOADS.state}
+    return {"batch": BATCH.state, "enlarge": ENLARGE.state, "now": time.time(), "doing": devices.doing, "watch": WATCH.state, "downloads": DOWNLOADS.state}
 
 
 def api_download(q):
-    if q["model"] not in models.MODELS:
+    if q["model"] not in models.ALL:
         raise Refused("Unbekanntes Modell")
     DOWNLOADS.start(q["model"])
     return {}
@@ -688,18 +802,25 @@ def api_measure(q):
 
 
 def api_init(q):
-    try:
-        saved = json.loads((models.data_dir() / "settings.json").read_text("utf-8"))
-    except (OSError, ValueError):
-        saved = {}
-    return {"version": __version__, "models": models.status(), "saved": saved, "cores": native.cores(),
+    return {"version": __version__, "models": models.status(), "saved": saved(), "cores": native.cores(),
             "defaults": asdict(pipeline.Settings()), "exiftool": bool(dng.exiftool()),
             "data": str(models.data_dir()), "local": Handler.hosts is not None}  # fmt: skip
 
 
+def saved():
+    try:
+        d = json.loads((models.data_dir() / "settings.json").read_text("utf-8"))
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def remember(**new):
+    (models.data_dir() / "settings.json").write_text(json.dumps({**saved(), **new}, ensure_ascii=False), "utf-8")
+
+
 def save(q):
-    keep_ = {k: q.get(k) for k in ("folder", "out", "recursive", "existing", "settings")}
-    (models.data_dir() / "settings.json").write_text(json.dumps(keep_, ensure_ascii=False), "utf-8")
+    remember(**{k: q.get(k) for k in ("folder", "out", "recursive", "existing", "settings")})
 
 
 def api_open(q):
@@ -721,6 +842,7 @@ def api_quit(q):
     if Handler.hosts is None:
         raise Refused("Der Server wird über den Container beendet")
     BATCH.stop.set()
+    ENLARGE.stop.set()
     WATCH.stop.set()
     threading.Timer(0.3, os._exit, (0,)).start()
     return {}
@@ -806,7 +928,7 @@ def quit_when_abandoned(minutes=5):
         while idle < minutes * 6:
             time.sleep(10)
             seen, Handler.seen = Handler.seen, False
-            busy = BATCH.state["running"] or WATCH.state["on"] or any(d["running"] for d in DOWNLOADS.state.values())
+            busy = batching() or WATCH.state["on"] or any(d["running"] for d in DOWNLOADS.state.values())
             idle = 0 if seen or busy else idle + 1
         os._exit(0)
 
@@ -836,6 +958,7 @@ def finish(*_):
 
     def end():
         BATCH.stop.set()
+        ENLARGE.stop.set()
         WATCH.stop.set()  # still on for the next start
         until = time.monotonic() + 8
         while BUSY.locked() and time.monotonic() < until:

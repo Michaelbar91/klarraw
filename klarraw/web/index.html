@@ -14,6 +14,7 @@
     <button role="tab" id="tab-batch" aria-controls="view-batch" aria-selected="true">Stapel</button>
     <button role="tab" id="tab-watch" aria-controls="view-watch" aria-selected="false">Überwachung</button>
     <button role="tab" id="tab-compare" aria-controls="view-compare" aria-selected="false">Vergleich</button>
+    <button role="tab" id="tab-enlarge" aria-controls="view-enlarge" aria-selected="false">Vergrößern</button>
     <button role="tab" id="tab-models" aria-controls="view-models" aria-selected="false">Modelle</button>
   </nav>
   <span id="version"></span>
@@ -95,6 +96,28 @@
       <p class="hint" id="cinfo">Zuerst links einen RAW-Ordner wählen.</p>
       <div id="stage" hidden><img id="preview" alt="Vorschau"><div id="frame"></div></div>
       <div id="results"></div>
+    </section>
+    <section id="view-enlarge" role="tabpanel" aria-labelledby="tab-enlarge" hidden>
+      <div class="narrow">
+        <p class="hint">Vergrößert fertige Bilder (JPEG, TIFF, PNG, WebP) auf das Zwei- oder Vierfache je Seite. Sinnvoll für starke Ausschnitte, alte kleine Bilder und große Drucke.</p>
+        <label for="usource">Bild oder Ordner</label>
+        <div class="row"><input id="usource" spellcheck="false" placeholder="Pfad einfügen oder wählen"><button type="button" data-browse="usource">Wählen</button></div>
+        <label for="uout">Zielordner</label>
+        <div class="row"><input id="uout" spellcheck="false" placeholder="Unterordner KlarRaw neben den Bildern"><button type="button" data-browse="uout">Wählen</button></div>
+        <label for="umodel">Modell</label>
+        <select id="umodel"></select>
+        <p class="hint" id="umodel-note"></p>
+        <div class="pair">
+          <div><label for="uscale">Vergrößerung</label><select id="uscale"><option value="2">2-fach</option><option value="4">4-fach</option></select></div>
+          <div><label for="uformat">Speichern als</label><select id="uformat"><option value="jpeg">JPEG</option><option value="tiff">TIFF, 16 Bit</option></select></div>
+        </div>
+        <div id="udevice-row" hidden><label for="udevice">Rechnen auf</label><select id="udevice"></select></div>
+        <label for="uexisting">Wenn es das Ergebnis schon gibt</label>
+        <select id="uexisting"><option value="skip">Überspringen</option><option value="number">Zusätzlich speichern</option><option value="replace">Ersetzen</option></select>
+      </div>
+      <div class="row" id="ubar"><button type="button" id="ugo" class="primary" disabled>Vergrößern</button><button type="button" id="ustop" hidden>Abbrechen</button><button type="button" id="ushow" hidden>Ordner öffnen</button><span id="usummary" role="status"></span></div>
+      <progress id="utotal" max="1" value="0" hidden></progress>
+      <div id="ulist"></div>
     </section>
     <section id="view-models" role="tabpanel" aria-labelledby="tab-models" hidden>
       <p class="hint">Die Modelle werden einmalig von ihren Projekten geladen und danach nur noch lokal benutzt. Bilder verlassen diesen Rechner nicht.</p>

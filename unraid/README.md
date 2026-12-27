@@ -55,6 +55,8 @@ Zurück auf eine ältere Fassung: im Container bei Repository `latest` durch ein
   lesen und nutzt „Ausgabe“.
 - **Ging alles gut?** Das sagt die Textdatei bei den Ergebnissen schon mit ihrem Namen: `erfolgreich.txt`,
   `Teils mit Fehlern.txt` oder `Fehler.txt`.
+- **Fertige Bilder vergrößern**: im Tab „Vergrößern“, nur auf Knopfdruck. Die Modelle dafür (zusammen 98 MB) einmal
+  unter „Modelle“ laden. Solange das läuft, wartet die Überwachung.
 - **Arbeitsspeicher**: etwa 5 bis 6 GB während der Arbeit (50 bis 61 MP), fünf Minuten danach wird er freigegeben.
 - **CPU**: Andere Container haben Vorrang (`--cpu-shares=256`). Wer Kerne frei halten will, nutzt das
   CPU-Pinning von Unraid; KlarRaw hält sich daran.

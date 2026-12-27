@@ -99,6 +99,25 @@ Unterordnern verarbeitet KlarRaw dann von selbst, mit eigener Wahl unter „Rech
 - Umbenannte Ordner werden nicht noch einmal verarbeitet, vorhandene Ergebnisse nie überschrieben.
 - Ein von Hand gestarteter Stapel hat Vorrang.
 
+## Fertige Bilder vergrößern
+
+Unter „Vergrößern“ ein einzelnes Bild oder einen ganzen Ordner wählen, dann 2-fach oder 4-fach je Seite.
+Gedacht für starke Ausschnitte, alte kleine Bilder und große Drucke. Aus einem scharfen Bild mit 50 Megapixeln
+holt auch das beste Modell kaum mehr heraus, als schon drin ist.
+
+| Modell | Größe | Wofür |
+| --- | --- | --- |
+| NERVE | 14 MB | Vorgabe: natürlich, erfindet am wenigsten, lässt Unschärfe unscharf, am schnellsten |
+| MoSR | 17 MB | zeichnet Fell, Haare und Laub schärfer nach; nur für saubere Bilder, es verstärkt Rauschen und JPEG-Spuren |
+| NomosWebPhoto | 67 MB | für verrauschte oder stark komprimierte Vorlagen; erfindet Feines dazu, rund zehnmal langsamer als NERVE |
+
+- Gelesen werden JPEG, TIFF (8 und 16 Bit, RGB oder Schwarzweiß), PNG und WebP. RAW und DNG erst entwickeln.
+- Gespeichert wird als JPEG oder als TIFF mit 16 Bit, mit Farbprofil und Kameradaten, im Unterordner `KlarRaw`
+  mit `-2x` oder `-4x` im Namen. Auch hier liegt danach die Textdatei dabei.
+- Ein Ergebnis darf höchstens 400 Megapixel haben. 50 Megapixel gehen also 2-fach, 4-fach bis 25 Megapixel.
+- Farbe und Helligkeit gleicht KlarRaw laufend mit dem Ausgangsbild ab, denn manche Modelle verschieben sie.
+- Vergrößern, Stapel und Überwachung warten aufeinander. Neue Bilder der Überwachung kommen danach an die Reihe.
+
 ## Grenzen dieser Testversion
 
 - Objektivkorrektur nur für Sony und Fujifilm. Bei anderen Kameras kann der RAW-Konverter sein

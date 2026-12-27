@@ -37,7 +37,9 @@ nav button:hover:not(:disabled){background:none;color:var(--text)}
 #bar{display:flex;gap:10px;align-items:center;margin-bottom:14px}
 #summary{flex:1}
 .narrow{max-width:560px}
-#wbar{margin:16px 0 6px}
+#wbar,#ubar{margin:16px 0 14px}
+#wbar{margin-bottom:6px}
+.pair{display:grid;grid-template-columns:1fr 1fr;gap:12px}
 #wstate{margin-left:6px}
 #go{min-width:96px;font-size:16px}
 progress{width:100%;height:8px;margin-bottom:14px}
@@ -68,5 +70,6 @@ h2{font-size:17px;margin:0 0 12px}
 #dirs{list-style:none;margin:12px 0 0;padding:0;height:340px;overflow:auto;border:1px solid var(--line);border-radius:5px}
 #dirs button{width:100%;text-align:left;background:none;border:0;border-radius:0;padding:7px 12px}
 #dirs button:hover{background:#34383a}
+#dirs .file{color:var(--accent)}
 #dirs li.hint{padding:7px 12px}
 @media(max-width:760px){body{height:auto}#layout{flex-direction:column}form{width:auto;border-right:0;border-bottom:1px solid var(--line)}header{flex-wrap:wrap;gap:6px 14px;padding:6px 14px}#results{grid-template-columns:1fr}#quit{margin-left:auto}}

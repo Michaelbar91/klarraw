@@ -13,6 +13,8 @@ _GB = _GC + "0b468a819b7eb3e40280b52d1475713bff3d373b/"
 _GX = _GC + "39bced6dec9a9d61ff07b888d55c814fa3cc9064/"
 _OK = "https://huggingface.co/AyedaOk/okeinla/resolve/58c5c5c732d259ac55250bfb05df68e972e4bf1c/onnx/"
 _NIND = "https://github.com/darktable-org/darktable-ai/releases/download/release-5.8.0/rawdenoise-nind.dtmodel"
+_NERVE = "https://huggingface.co/Phips/NERVE/resolve/f61758b67f7fd14b778f4ce93fc2694d2295b3a9/onnx/"
+_PH = "https://github.com/Phhofm/models/releases/download/"
 
 # file name -> url, bytes, sha256 (a zip member after "|")
 FILES = {
@@ -23,6 +25,10 @@ FILES = {
     "greycard-balanced-bayer.onnx": (_GB + "denoise-v15.onnx", 9037296, "f5845119e0b0ee63c57aad38129aed1c8925e60ec9b7838c6b7a0fa23a84a546"),
     "greycard-balanced-xtrans.onnx": (_GX + "xtrans-balanced.onnx", 9071315, "4e171a34abda0cfd2db683138e8b459b9ce3227b2ab494a361a4cf10cb271ed5"),
     "rawnind.dtmodel": (_NIND, 57700134, "53161dc2ecde1e89228b9a3d58b89141862d0654843cadb46690127fadd357e7"),
+    "nerve-x2.onnx": (_NERVE + "2x_NERVE_1x3xHxW_fp32_op20.onnx", 7145533, "a499bc54cb9d442a94f63fab201de61c72b32bf88bab6dffffbd5abbb43cb5f7"),
+    "nerve-x4.onnx": (_NERVE + "4x_NERVE_1x3xHxW_fp32_op20.onnx", 7228477, "eeecdc430db756f36096b110ee275d860feab6b5c036a7c94e55c82d2d01b616"),
+    "mosr-x4.onnx": (_PH + "4xNomos2_hq_mosr/4xNomos2_hq_mosr_fp32.onnx", 17288863, "f31fde6bd0e3475759aa5677d37b43b4e660d75e3629cd096bbc590feb746808"),
+    "webphoto-x4.onnx": (_PH + "4xNomosWebPhoto_esrgan/4xNomosWebPhoto_esrgan_fp32_opset17.onnx", 67003044, "e29f473727ee0e32416d3a2d2642568e0159e2608d67236193772fced8696121"),
 }  # fmt: skip
 
 MODELS = {
@@ -61,6 +67,33 @@ MODELS = {
 }
 
 
+# for finished pictures; "x2", "x4": the file for that scale, one for x4 serves for both
+UPSCALERS = {
+    "nerve": {
+        "name": "NERVE",
+        "note": "Zum Vergrößern: natürlich, erfindet am wenigsten, am schnellsten",
+        "x2": "nerve-x2.onnx",
+        "x4": "nerve-x4.onnx",
+        "source": "https://huggingface.co/Phips/NERVE",
+    },
+    "mosr": {
+        "name": "MoSR",
+        "note": "Zum Vergrößern: zeichnet Feines schärfer nach. Nur für saubere Bilder, es verstärkt Rauschen und JPEG-Spuren",
+        "x2": "mosr-x4.onnx",
+        "x4": "mosr-x4.onnx",
+        "source": "https://github.com/Phhofm/models/releases/tag/4xNomos2_hq_mosr",
+    },
+    "webphoto": {
+        "name": "NomosWebPhoto",
+        "note": "Zum Vergrößern: für schlechte Vorlagen, entfernt Rauschen und JPEG-Spuren, erfindet dabei Feines dazu. Rund zehnmal langsamer als NERVE",
+        "x2": "webphoto-x4.onnx",
+        "x4": "webphoto-x4.onnx",
+        "source": "https://github.com/Phhofm/models/releases/tag/4xNomosWebPhoto_esrgan",
+    },
+}
+ALL = {**MODELS, **UPSCALERS}
+
+
 def data_dir():
     base = os.environ.get("KLARRAW_DATA")
     if base:
@@ -91,8 +124,8 @@ def pick(model, kind):
 
 
 def files_of(model, kind=None):
-    m = MODELS[model]
-    kinds = [kind] if kind else ["bayer", "xtrans"]
+    m = ALL[model]
+    kinds = [kind] if kind else [k for k in ("bayer", "xtrans", "x2", "x4") if k in m]
     return list(dict.fromkeys(m[k].split("|")[0] for k in kinds))
 
 
@@ -103,13 +136,14 @@ def have(name):
 
 def status():
     out = []
-    for mid, m in MODELS.items():
+    for mid, m in ALL.items():
         fs = files_of(mid)
         out.append(
             {
                 "id": mid,
                 "name": m["name"],
                 "note": m["note"],
+                "enlarges": mid in UPSCALERS,
                 "source": m["source"],
                 "ready": all(have(f) for f in fs),
                 "mb": round(sum(FILES[f][1] for f in fs) / 1e6),
@@ -120,9 +154,9 @@ def status():
 
 def weights(model, kind):
     """The ONNX of `model` for `kind` as something onnxruntime opens: bytes."""
-    name, _, member = MODELS[model][kind].partition("|")
+    name, _, member = ALL[model][kind].partition("|")
     if not have(name):
-        raise FileNotFoundError(f"Modell {MODELS[model]['name']} ist noch nicht geladen")
+        raise FileNotFoundError(f"Modell {ALL[model]['name']} ist noch nicht geladen")
     path = model_dir() / name
     if member:
         with zipfile.ZipFile(path) as z:
