@@ -198,7 +198,7 @@ def develop(frame, settings, view=None, original=False, progress=None, stop=lamb
     """The finished picture, or its cut-out `view` (y, x, h, w within the crop); `original`:
     the same without denoising -> (camera RGB, model id, luma strength)."""
     y0, x0, h, w = frame.crop
-    fix = frame.lens if settings.lens else None
+    fix = lens.with_shift(frame.lens, frame, frame.crop[2:]) if settings.lens else None
     full = view is None
     view = (0, 0, h, w) if full else view
     y, x, sh, sw = fix.source(view) if fix else view
@@ -280,7 +280,7 @@ def _finish(begun, src, dst, settings, stop):
     gain = render.exposure(f, thumb)
     pic = render.srgb8(f, thumb, gain)
     info = {"model": mid, "luma": round(luma, 2), "chroma": settings.chroma / 100, "iso": f.iso,
-            "hot_pixels": f.hot, "blur": f.blur, "lens": bool(settings.lens and f.lens), "settings": asdict(settings)}  # fmt: skip
+            "hot_pixels": f.hot, "blur": f.blur, "shift": f.shift, "lens": bool(settings.lens and f.lens), "settings": asdict(settings)}  # fmt: skip
     dst.parent.mkdir(parents=True, exist_ok=True)
     part = dst.with_name(dst.name + ".part")
     try:

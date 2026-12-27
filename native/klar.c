@@ -436,10 +436,11 @@ static float bilinear(const float *in, int h, int w, float y, float x, int c) {
  * detail follows green since the demosaic. `gain` brightens by radius; bright values bend so
  * that white stays white, and below the level `dark` it fades. Where `near` (0 to 1, may be null)
  * says that clipped places are close, their true colour is unknown: there red and blue, weighted
- * by wr and wb, may only move towards grey, half the way (the light itself may be coloured). */
+ * by wr and wb, may only move towards grey, half the way (the light itself may be coloured).
+ * `shift`: how far red (y, x) and blue (y, x) lie off as a whole, in pixels. */
 API int klar_lens(const float *in, const float *soft, int ih, int iw, int iy, int ix, float *out, int h,
                   int w, int oy, int ox, int fh, int fw, const float *warp, const float *gain, float dark,
-                  const float *near, float wr, float wb) {
+                  const float *near, float wr, float wb, const float *shift) {
     const float cy = (fh - 1) * 0.5f, cx = (fw - 1) * 0.5f, R = hypotf(fh * 0.5f, fw * 0.5f), knee = 0.7f;
     enum { FINE = 1024 };
     float (*K)[6] = malloc(sizeof(float[6]) * (FINE + 1));
@@ -480,8 +481,8 @@ API int klar_lens(const float *in, const float *soft, int ih, int iw, int iy, in
             for (int c = 0; c < 3; c++) o[c] = v[c] < lo[c] ? lo[c] : v[c] > hi[c] ? hi[c] : v[c];
             const float white = near ? near[(size_t)(sy + 0.5f) * iw + (size_t)(sx + 0.5f)] : 0;
             for (int c = 0; c < 3; c += 2)
-                if (soft && fabsf(s[c] - s[1]) * r * R > 0.05f * LUT) {
-                    float d = bilinear(soft, ih, iw, cy + dy * s[c] - iy, cx + dx * s[c] - ix, c) -
+                if (soft && fabsf(s[c] - s[1]) * r * R / LUT + fabsf(shift[c]) + fabsf(shift[c + 1]) > 0.05f) {
+                    float d = bilinear(soft, ih, iw, cy + dy * s[c] + shift[c] - iy, cx + dx * s[c] + shift[c + 1] - ix, c) -
                               bilinear(soft, ih, iw, sy, sx, c);
                     if (white > 0) {
                         const float grey = 0.5f * (o[1] / (c ? wb : wr) - o[c]);

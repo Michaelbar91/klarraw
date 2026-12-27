@@ -1,11 +1,11 @@
 """Objektivfehler: Korrekturdaten, die Sony- und Fujifilm-Kameras in das RAW schreiben."""
 
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
-from . import native
+from . import native, texture
 
 TAGS = ("DistortionCorrParams", "VignettingCorrParams", "ChromaticAberrationCorrParams",
         "GeometricDistortionParams", "VignettingParams", "ChromaticAberrationParams", "CropMode", "VignettingCorrection")  # fmt: skip
@@ -17,6 +17,8 @@ COARSE = 1.5
 # How much of the described colour shift is applied. The raw data holds all of it, but the models
 # pull red and blue about halfway onto green: with all of it, edges get the opposite fringe
 FRINGE = 0.5
+# The same for red and blue off as a whole: least colour along the edges of a picture 1.3 pixels off
+WHOLE = 0.7
 RADIUS = np.linspace(0, 1, 513)
 
 
@@ -28,10 +30,12 @@ class Lens:
     warp: np.ndarray  # 3 x 513
     gain: np.ndarray  # 513
     shape: tuple
+    shift: tuple = (0.0, 0.0, 0.0, 0.0)  # red (y, x) and blue (y, x) as a whole, in pixels
 
     def sized(self, shape):
         """The same for a reduced copy of the picture."""
-        return Lens(self.warp, self.gain, tuple(shape))
+        k = shape[0] / self.shape[0]
+        return Lens(self.warp, self.gain, tuple(shape), tuple(k * v for v in self.shift))
 
     def source(self, region):
         """The part (y, x, h, w) of the raw picture that `region` of the corrected one needs."""
@@ -55,6 +59,7 @@ class Lens:
         y, x, h, w = region
         out = np.empty((h, w, 3), np.float32)
         colour = np.abs(self.warp - self.warp[1]).max() * np.hypot(*self.shape) / 2 > 0.1
+        colour |= max(map(abs, self.shift)) > 0.05
 
         def work(i):
             part = (y + i, x, min(STRIP, h - i), w)
@@ -66,7 +71,7 @@ class Lens:
                 soft = np.stack([native.smooth(src[..., c], COARSE) for c in range(3)], 2)
             out[i : i + STRIP] = native.lens(
                 src, (start[0] + a, start[1]), part, self.shape, self.warp, self.gain, soft, dark,
-                native.near_white(src) if colour else None, wb,
+                native.near_white(src) if colour else None, wb, self.shift,
             )  # fmt: skip
 
         with ThreadPoolExecutor(native.cores()) as pool:
@@ -148,3 +153,14 @@ def read(tags, shape):
         scale = 1 / max(np.interp(edge * scale, RADIUS, x).max() for x in warp)
     warp = np.stack([np.interp(RADIUS * scale, RADIUS, x) * scale for x in warp])
     return Lens(warp, 1 / np.interp(RADIUS * scale, RADIUS, light), tuple(shape))
+
+
+def with_shift(fix, frame, shape):
+    """`fix` (or None) with the colour offset found in the picture itself. The camera's data only
+    know what grows from the centre; a lens slightly out of line moves red and blue as a whole."""
+    if frame.shift is None:
+        frame.shift = texture.offsets(frame)
+    if not any(frame.shift):
+        return fix
+    fix = fix or Lens(np.ones((3, len(RADIUS))), np.ones(len(RADIUS)), tuple(shape))
+    return replace(fix, shift=tuple(WHOLE * v for v in frame.shift))

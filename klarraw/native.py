@@ -216,7 +216,7 @@ def near_white(rgb):
     return np.minimum(smooth(-least(least(-clip, 6, 0), 6, 1), 1.0) * 2, 1)
 
 
-def lens(img, start, region, shape, warp, gain, soft, dark, near=None, wb=(1, 1, 1)):
+def lens(img, start, region, shape, warp, gain, soft, dark, near=None, wb=(1, 1, 1), shift=(0, 0, 0, 0)):
     """The cut-out `region` (y, x, h, w) of a corrected picture of `shape`; `img` is the part of
     the uncorrected one that begins at `start`, `soft` its coarse part or None."""
     out = np.empty((*region[2:], 3), np.float32)
@@ -228,7 +228,7 @@ def lens(img, start, region, shape, warp, gain, soft, dark, near=None, wb=(1, 1,
         _p(img, C.c_float), None if soft is None else _p(soft, C.c_float), *img.shape[:2], *start,
         _p(out, C.c_float), *region[2:], *region[:2], *shape, _p(warp, C.c_float), _p(gain, C.c_float),
         C.c_float(dark), None if near is None else _p(near, C.c_float), C.c_float(wb[0] / wb[1]),
-        C.c_float(wb[2] / wb[1]),
+        C.c_float(wb[2] / wb[1]), (C.c_float * 4)(*shift),
     ):  # fmt: skip
         raise MemoryError
     return out

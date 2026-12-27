@@ -59,6 +59,7 @@ class Frame:
     lens: object = None  # lens.Lens from the camera's correction data
     lens_name: str = ""
     blur: tuple = None  # sharpen.measure
+    shift: tuple = None  # texture.offsets
     _demosaic: dict = field(default_factory=dict)
     _black: np.ndarray = None
     _white: float = 0

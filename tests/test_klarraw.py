@@ -17,7 +17,7 @@ from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 os.environ.setdefault("KLARRAW_DATA", tempfile.mkdtemp())
-from klarraw import devices, dng, engines, lens, pipeline, rawio, render, report, server, sharpen, upscale, watch  # noqa: E402
+from klarraw import devices, dng, engines, lens, pipeline, rawio, render, report, server, sharpen, texture, upscale, watch  # noqa: E402
 
 
 class Dng(unittest.TestCase):
@@ -185,12 +185,14 @@ class Sharpen(unittest.TestCase):
         img += np.random.default_rng(4).normal(0, noise**0.5, img.shape)
         rgb = np.repeat(img[..., None], 3, 2).astype(np.float32)
         return SimpleNamespace(
-            shape=(h, w), wb=np.ones(3), a=np.zeros(3), b=np.full(3, noise), blur=None, demosaic=lambda b: rgb
-        )
+            shape=(h, w), wb=np.ones(3), a=np.zeros(3), b=np.full(3, noise), blur=None, demosaic=lambda b: rgb,
+            kind="xtrans",
+        )  # fmt: skip
 
     def test_measures_the_blur(self):
         for sigma in (0.6, 0.9):
-            centre, corner, n = sharpen.measure(self.frame(sigma))
+            centre, corner, n, textured = sharpen.measure(self.frame(sigma))
+            self.assertFalse(textured)
             self.assertGreater(n, 1000)
             self.assertAlmostEqual(centre, sigma, delta=0.08)
             self.assertLessEqual(corner - centre, 0.5)
@@ -230,6 +232,85 @@ class Sharpen(unittest.TestCase):
         self.assertLess(out[510:, :290].max(), 1e-6)
         self.assertAlmostEqual(float(out[400, 400]), 0.5, places=4)
         self.assertEqual(np.abs(np.diff(out[320:480, 400])).max(), 0)  # across strips
+
+
+class Texture(unittest.TestCase):
+    """Natural detail behind a known lens, sampled by a Bayer sensor."""
+
+    def frame(self, sigma=0.5, shift=(0, 0, 0, 0), noise=1e-7, size=(2000, 2400)):
+        h, w = size
+        rng = np.random.default_rng(6)
+        fy, fx = np.fft.fftfreq(h)[:, None], np.fft.rfftfreq(w)[None]
+        f = np.hypot(fy, fx)
+        s = np.fft.rfft2(rng.normal(size=size)) / np.maximum(f, 0.01) * np.sinc(fy) * np.sinc(fx)
+        s = s * np.exp(-2 * (np.pi * f * sigma) ** 2)
+        off = (shift[:2], (0, 0), shift[2:])
+        c = [np.fft.irfft2(s * np.exp(-2j * np.pi * (fy * y + fx * x)), s=size) for y, x in off]
+        k = 0.06 / c[1].std()
+        cfa = np.array([[0, 1], [1, 2]])
+        x = np.empty(size, np.float32)
+        for i in range(2):
+            for j in range(2):
+                x[i::2, j::2] = 0.3 + k * c[cfa[i, j]][i::2, j::2]
+        x += rng.normal(0, noise**0.5, size)
+        return SimpleNamespace(x=np.clip(x, 0, 0.85), shape=size, cfa=cfa, kind="bayer", wb=np.ones(3),
+                               a=np.zeros(3), b=np.full(3, noise), blur=None, shift=None)  # fmt: skip
+
+    def test_tells_a_soft_lens_from_a_sharp_one(self):
+        last = 0
+        for sigma in (0.3, 0.7, 1.0):
+            sig, rad = texture.softness(self.frame(sigma))
+            self.assertGreater(len(sig), 100)
+            self.assertAlmostEqual(float(np.median(sig)), sigma, delta=0.12)
+            centre, corner, _, textured = sharpen.measure(self.frame(sigma))
+            self.assertTrue(textured)
+            self.assertGreater(centre, last)
+            self.assertLessEqual(centre, sharpen.SOFTEST)
+            last = centre
+
+    def test_noise_is_no_texture(self):
+        f = self.frame(noise=0.01)
+        self.assertLess(len(texture.softness(f)[0]), 25)
+        self.assertIsNone(sharpen._by_texture(f))
+
+    def test_finds_colours_out_of_line(self):
+        for shift in ((-0.1, 0.5, 0.2, -0.9), (0.6, 0.0, -1.3, 0.4)):
+            np.testing.assert_allclose(texture.offsets(self.frame(0.7, shift)), shift, atol=0.08)
+        self.assertEqual(texture.offsets(self.frame(0.7)), texture.NOTHING)
+        flat = self.frame(noise=1e-3)
+        flat.x = np.random.default_rng(1).normal(0.3, 0.03, flat.shape).astype(np.float32)
+        self.assertEqual(texture.offsets(flat), texture.NOTHING)
+        flat.kind = "xtrans"
+        self.assertEqual(texture.offsets(flat), texture.NOTHING)
+        self.assertEqual(texture.softness(flat)[0].size, 0)
+
+    def test_brings_them_back(self):
+        f = SimpleNamespace(shift=(0.0, 1.0, 0.0, -1.0))
+        self.assertIsNone(lens.with_shift(None, SimpleNamespace(shift=texture.NOTHING), (800, 1200)))
+        fix = lens.with_shift(None, f, (800, 1200))
+        self.assertAlmostEqual(fix.shift[1], lens.WHOLE)
+        x = np.arange(1200, dtype=np.float32)
+        img = np.stack([np.tile(0.3 + 0.2 * np.sin((x - d) / 12), (800, 1)) for d in (0.7, 0, -0.7)], 2)
+        img = img.astype(np.float32)
+        out = fix.apply(img, (0, 0), (0, 0, 800, 1200))
+        self.assertGreater(np.abs(img - img[..., 1:2])[50:-50, 50:-50].max(), 0.01)
+        self.assertLess(np.abs(out - out[..., 1:2])[50:-50, 50:-50].max(), 0.002)
+        part = fix.source((300, 400, 200, 300))
+        cut = img[part[0] : part[0] + part[2], part[1] : part[1] + part[3]]
+        np.testing.assert_allclose(fix.apply(cut, part[:2], (300, 400, 200, 300)), out[300:500, 400:700], atol=1e-5)
+
+    def test_leaves_what_is_out_of_focus_alone(self):
+        sharp, soft = self.frame(0.7, size=(1024, 1024)).x, self.frame(3.0, size=(1024, 1024)).x
+        own = np.full((8, 8), 0.7, np.float32)
+        self.assertGreater(sharpen.in_focus(sharp, own).mean(), 0.97)
+        self.assertLess(sharpen.in_focus(soft, own).mean(), 0.15)  # in doubt, it is in focus
+        both = np.where(np.arange(1024) < 512, sharp, soft).astype(np.float32)
+        t = sharpen.in_focus(both, own)
+        self.assertGreater(t[:, :480].mean(), 0.97)
+        self.assertLess(t[:, 560:].mean(), 0.15)
+        self.assertLess(np.abs(np.diff(t, axis=0)).max(), 0.5)
+        odd = sharpen.in_focus(both[:1001, :1003], own)  # sizes that are no multiple of a block
+        self.assertEqual(odd.shape, (1001, 1003))
 
 
 class Runtime(unittest.TestCase):

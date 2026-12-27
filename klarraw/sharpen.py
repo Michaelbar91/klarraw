@@ -1,8 +1,10 @@
 """Schaerfen: die Unschaerfe von Objektiv und Sensor im Bild messen und herausrechnen."""
 
+from concurrent.futures import ThreadPoolExecutor
+
 import numpy as np
 
-from . import native
+from . import native, texture
 
 TILE = 128
 LUMA = np.array([0.25, 0.5, 0.25], np.float32)
@@ -10,6 +12,10 @@ SIDE = 4  # difference samples to each side of an edge
 ROWS = 9  # averaged along the edge
 PEDESTAL = 0.002
 WIDEST = 1.15  # sigma in the centre; what looks wider is out of focus rather than a soft lens
+# with the texture to tell, a soft lens may be taken for one: DxO sees 1.2 in a 200-600 mm
+SOFTEST = 1.25
+# blur beyond the lens's own (sigma) at which a place counts as out of focus: sharpening fades out
+DEFOCUS = (0.4, 1.8)
 OVERSHOOT = 0.25  # beyond the 3x3 surroundings, as a share of their range
 # blur that stays after sharpening (sigma in pixels), how much of the sharpening is applied, and
 # how much of the denoiser's leavings returns where there is texture: they hold real detail too
@@ -73,6 +79,54 @@ def _edges(lum, noise, shape, origin, flipped):
     return np.sqrt(np.maximum(var, 0.04)), r
 
 
+BLOCK = 4  # in_focus works on blocks of so many pixels
+
+
+def _blur_table():
+    """The ratio `in_focus` finds along a single edge blurred by a sigma of 0 to 6. Texture shows
+    more fine detail than that at the same blur, so nothing in focus is taken for soft."""
+    f = np.linspace(0.002, 0.5, 500)
+    fine, wide = ((1 - _pass(f, 1.0)) / f) ** 2, ((1 - _pass(f, BLOCK)) * np.sinc(BLOCK * f) / f) ** 2
+    s = np.linspace(0, 6, 121)
+    return s, np.array([((fine * _pass(f, v) ** 2).sum() / (wide * _pass(f, v) ** 2).sum()) ** 0.5 for v in s])
+
+
+def _pass(f, sigma):
+    return np.exp(-2 * (np.pi * f * sigma) ** 2)
+
+
+def in_focus(lum, sigma):
+    """1 where the picture is as sharp as the lens allows (`sigma`: its blur per tile), 0 where it
+    is out of focus: told by how strong fine detail is next to coarser."""
+    h, w, b = *lum.shape, BLOCK
+    out, n = np.empty_like(lum), 16 * b
+    s, ratio = _blur_table()
+
+    def blocks(v):
+        return v.reshape(v.shape[0] // b, b, v.shape[1] // b, b).mean((1, 3))
+
+    def near(v):
+        return native.smooth(native.smooth(v, 1.3), 1.3)
+
+    def work(y):
+        a = max(y - n, 0)
+        v = np.sqrt(np.maximum(lum[a : y + TILE + n], 0))
+        v = np.pad(v, ((0, -v.shape[0] % b), (0, -w % b)), mode="edge")
+        fine = near(blocks((v - native.smooth(v, 1.0)) ** 2))
+        q = blocks(v)
+        wide = near((q - native.smooth(q, 1.0)) ** 2)
+        blur = np.interp(np.sqrt(fine / (wide + 1e-9)), ratio[::-1], s[::-1])
+        own = np.repeat(sigma[y // TILE], TILE // b)[: blur.shape[1]]
+        t = np.clip((blur - own - DEFOCUS[0]) / (DEFOCUS[1] - DEFOCUS[0]), 0, 1)
+        t = (1 - t * t * (3 - 2 * t)).astype(np.float32).repeat(b, 0).repeat(b, 1)
+        t = near(t)
+        out[y : y + TILE] = t[y - a :, :w][: min(TILE, h - y)]
+
+    with ThreadPoolExecutor(native.cores()) as pool:
+        list(pool.map(work, range(0, h, TILE)))
+    return out
+
+
 def noise_of(frame):
     """Weights of the luma of white-balanced camera RGB, and its noise a * level + b."""
     k = (frame.wb / frame.wb.max()).astype(np.float32) * LUMA
@@ -81,7 +135,35 @@ def noise_of(frame):
 
 
 def measure(frame):
-    """The picture's own blur as sigma in pixels -> (centre, corner, edges found). The sharpest
+    """The picture's own blur as sigma in pixels -> (centre, corner, places it rests on, whether
+    these are texture): from fine texture where noise leaves any, else from edges."""
+    found = _by_texture(frame)
+    return (*(found or _by_edges(frame)), bool(found))
+
+
+def _by_texture(frame):
+    """The sharpest tenth of the textured tiles counts, zone by zone. An 85 mm f/1.4 gives 0.2 to
+    0.3 in the centre, a 200-600 mm at 600 mm 0.7. What to take out for that follows DxO's lens
+    profiles of the two (0.6 and 1.2), a little below them: rather too soft than too hard."""
+    sig, rad = texture.softness(frame)
+    m, t, wt = [], [], []
+    for lo, hi in ((0, 0.4), (0.4, 0.7), (0.7, 1.01)):
+        z = (rad >= lo) & (rad < hi)
+        if z.sum() >= 25:
+            m.append([1, float((rad[z] ** 2).mean())])
+            t.append(0.3 + 1.35 * float(np.quantile(sig[z], 0.1)))
+            wt.append(min(int(z.sum()), 200))
+    if not m or m[0][1] > 0.16:  # the centre has to show itself
+        return None
+    # held by a typical lens as far as the outer parts say nothing
+    m, t, wt = np.array(m + [[0, 1]], float), np.array(t + [0.3]), np.sqrt(np.array(wt + [15], float))
+    c, d = np.linalg.lstsq(m * wt[:, None], t * wt, rcond=None)[0]
+    c = float(np.clip(c, 0.5, SOFTEST))
+    return c, c + float(np.clip(d, 0.15, 0.7)), len(sig)
+
+
+def _by_edges(frame):
+    """From clean straight edges -> (centre, corner, edges found). The sharpest
     tenth of the edges counts, the others are out of focus or soft by nature; where there are
     few, a typical lens fills in. Corners often hold too little in focus to show how soft they
     are, so they are taken to be somewhat softer than the centre in any case."""
@@ -133,16 +215,19 @@ def apply(frame, rgb, region, level, engine):
     rest, amount, detail = LEVELS[level]
     if frame.blur is None:
         frame.blur = measure(frame)
-    centre, corner, _ = frame.blur
+    centre, corner, _, textured = frame.blur
     y0, x0, h, w = region
     fh, fw = frame.shape
     ty, tx = np.arange(0, h, TILE) + TILE / 2 + y0, np.arange(0, w, TILE) + TILE / 2 + x0
     r2 = ((ty[:, None] - fh / 2) ** 2 + (tx[None] - fw / 2) ** 2) / (fh**2 + fw**2) * 4
-    sigma = np.sqrt(np.maximum((centre + (corner - centre) * r2) ** 2 - rest**2, 0.01))
+    own = centre + (corner - centre) * r2
+    sigma = np.sqrt(np.maximum(own**2 - rest**2, 0.01))
     k, noise = noise_of(frame)
     lum = np.maximum(rgb @ k, 0) + np.float32(PEDESTAL)
     sharp = native.deconvolve(lum, sigma, TILE, 12)
     new, texture = native.sharpen_gate(lum, sharp, noise, *GATE[engine], amount, OVERSHOOT)
+    if textured:  # noise would pass for fine detail
+        new = lum + in_focus(lum, own) * (new - lum)
     # not at clipped places: their neighbours' shape is not known, and next to them nothing gets
     # darker than it is around, for a share of that huge step would draw a black line
     for y in range(0, h, 256):

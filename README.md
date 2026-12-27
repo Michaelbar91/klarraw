@@ -56,14 +56,18 @@ Ziehen in einem Bild verschiebt alle gemeinsam.
   70 %, bei ISO 51200 80 %. Das übrige feine Korn hält das Bild lebendig. Für ein ganz glattes Bild
   ausschalten und den Regler auf 100 % stellen.
 - **Farbrauschen**: 100 % entfernt alles.
-- **Schärfen**: KlarRaw misst an den schärfsten Kanten des Bildes, wie unscharf Objektiv und Sensor
-  zeichnen, in der Mitte und zum Rand hin, und rechnet das aus dem linearen Bild heraus
-  (Richardson-Lucy). Wo nur Rauschen übrig ist, wird nicht geschärft. Dazu kommt in Bereichen
+- **Schärfen**: KlarRaw misst im Bild, wie unscharf Objektiv und Sensor zeichnen, in der Mitte und zum
+  Rand hin, und rechnet das aus dem linearen Bild heraus (Richardson-Lucy). Bei wenig Rauschen misst es
+  an der feinen Zeichnung selbst: Ein scharfes Objektiv wird dann sanfter geschärft als ein weiches, und
+  was außerhalb des Fokus liegt, bleibt weitgehend unberührt. Bei viel Rauschen und bei X-Trans misst es
+  an den schärfsten Kanten. Wo nur Rauschen übrig ist, wird nicht geschärft. Dazu kommt in Bereichen
   mit Struktur zusätzlich ein kleiner Teil der Feinheiten zurück, die das Entrauschen entfernt hat.
   Danach im RAW-Konverter die Eingangsschärfung ausschalten oder senken. „Aus“ lässt alles unverändert.
 - **Objektivfehler korrigieren**: gleicht Verzeichnung, dunkle Ecken und Farbsäume aus, mit den Daten,
   die Sony- und Fujifilm-Kameras zum Objektiv ins RAW schreiben. Fehlen sie (alte Kameras, manuelle
-  Objektive), bleibt das Bild geometrisch unverändert. Im RAW-Konverter dann kein Objektivprofil
+  Objektive), bleibt das Bild geometrisch unverändert. Liegen Rot und Blau als Ganzes neben Grün, was
+  diese Daten nicht kennen, misst KlarRaw das im Bild und richtet sie aus (nicht bei X-Trans und nur,
+  wenn das Bild es deutlich zeigt). Im RAW-Konverter dann kein Objektivprofil
   zusätzlich anwenden, sonst wird doppelt korrigiert.
 - Das Ergebnis zeigt bei Sony und Fujifilm immer den ganzen Sensor, auch wenn die Kamera auf 16:9 stand.
 - **Hotpixel entfernen**: ersetzt einzelne defekte Bildpunkte vor dem Entrauschen.
@@ -120,7 +124,7 @@ holt auch das beste Modell kaum mehr heraus, als schon drin ist.
 
 ## Grenzen dieser Testversion
 
-- Objektivkorrektur nur für Sony und Fujifilm. Bei anderen Kameras kann der RAW-Konverter sein
+- Verzeichnung und dunkle Ecken korrigiert KlarRaw nur bei Sony und Fujifilm. Bei anderen Kameras kann der RAW-Konverter sein
   Profil anwenden; das Objektiv steht in den Metadaten.
 - darktable schaltet bei linearen DNGs sein Belichtungsmodul nicht von selbst ein, das Bild
   erscheint dort dunkler als das RAW.
