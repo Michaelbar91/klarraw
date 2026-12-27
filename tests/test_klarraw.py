@@ -16,7 +16,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 os.environ.setdefault("KLARRAW_DATA", tempfile.mkdtemp())
-from klarraw import devices, dng, engines, lens, pipeline, rawio, render, server, sharpen, watch  # noqa: E402
+from klarraw import devices, dng, engines, lens, pipeline, rawio, render, report, server, sharpen, watch  # noqa: E402
 
 
 class Dng(unittest.TestCase):
@@ -650,6 +650,18 @@ class Running(unittest.TestCase):
         name, text = go("neu.ARW", stop=lambda: True)
         self.assertEqual(name, "Teils mit Fehlern.txt")
         self.assertIn("| abgebrochen | neu.ARW", text)
+
+    def test_the_text_file_gives_each_picture_its_own_time(self):
+        def go(**ended):
+            report.write(self.d, {f"{n}.ARW": {"state": "fertig", "ended": t} for n, t in ended.items()})
+            lines = (self.d / "erfolgreich.txt").read_text("utf-8-sig").splitlines()[4:]
+            return [(x[11:16], x.split(" | ")[2]) for x in lines]
+
+        t = time.mktime((2026, 12, 31, 23, 58, 0, 0, 0, -1))
+        go(b=t, a=t + 60, c=t + 60)
+        # the new year comes after the old one, a picture done again moves to the end
+        self.assertEqual(go(d=t + 180, b=t + 240),
+                         [("23:59", "a.ARW"), ("23:59", "c.ARW"), ("00:01", "d.ARW"), ("00:02", "b.ARW")])  # fmt: skip
 
     def test_a_text_file_of_someone_else_is_left_alone(self):
         (self.d / "o").mkdir()

@@ -168,6 +168,7 @@ def carry_out(jobs, settings, stop, existing="skip", done=lambda path, item: Non
     reports = {}  # folder of the results -> RAW -> item
 
     def over(path, folder, item):
+        item["ended"] = time.time()
         reports.setdefault(folder, {})[path] = item
         done(path, item)
 

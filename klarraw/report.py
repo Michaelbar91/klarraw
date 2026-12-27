@@ -7,6 +7,7 @@ from pathlib import Path
 GOOD, BAD, MIXED = "erfolgreich", "Fehler", "Teils mit Fehlern"
 HEAD = "KlarRaw: "  # the first line starts with it; without it a file is not ours
 LINE = re.compile(r"(\d\d\.\d\d\.\d{4} \d\d:\d\d) \| (\w+) \| (.+?)(?: \| (.*))?$")
+CLOCK = "%d.%m.%Y %H:%M"
 DONE = ("fertig", "übersprungen")
 
 
@@ -36,11 +37,13 @@ def write(folder, items):
     for lines in before.values():
         for m in filter(None, map(LINE.match, lines or [])):
             known[m[3]] = [m[1], m[2], m[4] or ""]
-    now = time.strftime("%d.%m.%Y %H:%M")
+    now = time.strftime(CLOCK)
     for name, item in items.items():
         if item["state"] == "übersprungen" and known.get(name, [0, ""])[1] in DONE:
             continue  # says less than what is there
-        known[name] = [now, item["state"], _line(item)]
+        ended = time.strftime(CLOCK, time.localtime(item.get("ended")))
+        known.pop(name, None)  # to the end: the order is that of the work
+        known[name] = [ended, item["state"], _line(item)]
     bad = {n: k for n, k in known.items() if k[1] not in DONE}
     title = GOOD if not bad else BAD if len(bad) == len(known) else MIXED
     file = files[title]
@@ -52,7 +55,7 @@ def write(folder, items):
     for head, part in (("Nicht verarbeitet", bad), ("In Ordnung", good)):
         if part:
             text += ["", f"{head} ({len(part)}):"]
-            text += [" | ".join([k[0], k[1], n] + [k[2]] * bool(k[2])) for n, k in sorted(part.items())]
+            text += [" | ".join([k[0], k[1], n] + [k[2]] * bool(k[2])) for n, k in sorted(part.items(), key=lambda e: time.strptime(e[1][0], CLOCK))]
     folder.mkdir(parents=True, exist_ok=True)
     part = file.with_suffix(".part")
     try:
