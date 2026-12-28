@@ -2,10 +2,13 @@
 
 Modelle (nicht enthalten, werden von der Quelle geladen):
 
-- Okeinla 1.2, GPL-3.0, https://github.com/AyedaOk/okeinla
-- Greycard, GPL-3.0, https://github.com/jessolmstead/greycard (Aufbereitung der Eingaben danach nachgebaut)
-- KlarRaw 1 Fein und KlarRaw 1 Ruhig, GPL-3.0: Greycard Best und Okeinla 1.2, weitertrainiert mit eigenen Aufnahmen,
-  gemeinfreien RAWs (CC0) von https://raw.pixls.us und dem Datensatz von Okeinla (CC BY-SA 4.0)
+- Okeinla 1.2, GPL-3.0-only, https://github.com/AyedaOk/okeinla
+- Greycard, GPL-3.0-or-later, https://github.com/jessolmstead/greycard (Aufbereitung der Eingaben danach nachgebaut)
+- KlarRaw 1 Fein: am 28.12.2026 aus Greycard Best (denoise-v20, Jess Olmstead) weitertrainiert, GPL-3.0-or-later
+- KlarRaw 1 Ruhig: am 28.12.2026 aus Okeinla 1.2 (Ayéda Okambawa) weitertrainiert, GPL-3.0-only; Bauart NAFNet,
+  Copyright (c) 2022 megvii-model, MIT, https://github.com/megvii-research/NAFNet
+- Trainiert wurden beide mit eigenen Aufnahmen, gemeinfreien RAWs (CC0) von https://raw.pixls.us und dem
+  Okeinla dataset, Copyright Ayéda Okambawa, CC BY-SA 4.0, https://huggingface.co/datasets/AyedaOk/okeinla-dataset
 - RawNIND in der Fassung von darktable, GPL-3.0, https://github.com/trougnouf/rawnind_jddc und
   https://github.com/darktable-org/darktable-ai
 - NERVE von Philip Hofmann, Apache-2.0, https://huggingface.co/Phips/NERVE
