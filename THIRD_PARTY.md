@@ -9,6 +9,7 @@ Modelle (nicht enthalten, werden von der Quelle geladen):
   Copyright (c) 2022 megvii-model, MIT, https://github.com/megvii-research/NAFNet
 - Trainiert wurden beide mit eigenen Aufnahmen, gemeinfreien RAWs (CC0) von https://raw.pixls.us und dem
   Okeinla dataset, Copyright Ayéda Okambawa, CC BY-SA 4.0, https://huggingface.co/datasets/AyedaOk/okeinla-dataset
+  (Skripte und Aufrufe: training/ in https://github.com/Michaelbar91/klarraw)
 - RawNIND in der Fassung von darktable, GPL-3.0, https://github.com/trougnouf/rawnind_jddc und
   https://github.com/darktable-org/darktable-ai
 - NERVE von Philip Hofmann, Apache-2.0, https://huggingface.co/Phips/NERVE

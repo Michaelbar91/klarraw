@@ -1,0 +1,6 @@
+# Bilder und Gewichte bleiben auf dem Rechner
+*
+!.gitignore
+!*.py
+!LIESMICH.md
+__pycache__/
