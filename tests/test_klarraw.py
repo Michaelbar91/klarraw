@@ -17,7 +17,7 @@ from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 os.environ.setdefault("KLARRAW_DATA", tempfile.mkdtemp())
-from klarraw import devices, dng, engines, lens, pipeline, rawio, render, report, server, sharpen, texture, upscale, watch  # noqa: E402
+from klarraw import devices, dng, engines, lens, models, pipeline, rawio, render, report, server, sharpen, texture, upscale, watch  # noqa: E402
 
 
 class Dng(unittest.TestCase):
@@ -830,6 +830,80 @@ class Running(unittest.TestCase):
             with self.assertRaises(server.Refused):
                 server.api_watch({"on": True, "folder": str(self.d / "Fotos_2"), "out": str(self.d)})
 
+
+
+class Choosing(unittest.TestCase):
+    def test_by_iso_and_sensor(self):
+        pick = models.pick
+        self.assertEqual([pick("klarraw1", "bayer", i) for i in (0, 100, 12800, 16000)], ["klarraw1-fein"] * 3 + ["klarraw1-ruhig"])
+        self.assertEqual(models.MODELS[pick("klarraw1", "xtrans", 51200)]["xtrans"], models.MODELS["greycard-best"]["xtrans"])
+        self.assertEqual([pick("auto", k) for k in ("bayer", "xtrans")], ["okeinla", "greycard-best"])
+        self.assertEqual(pick("rawnind", "bayer", 99999), "rawnind")
+        for c, m in models.CHOICES.items():
+            self.assertTrue(set(m["needs"]) <= set(models.MODELS))
+            for kind in ("bayer", "xtrans"):
+                for iso in (100, 99999):
+                    self.assertIn(pick(c, kind, iso), m["needs"])
+            self.assertEqual(pipeline.Settings.of({"model": c}).model, c)
+
+
+class Benchmark(unittest.TestCase):
+    def setUp(self):
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        there = [{"id": d, "name": devices.NAMES[d], "ok": d != "gpu", "note": ""} for d in ("cpu", "gpu", "npu")]
+        have = {"okeinla-bayer.onnx", "okeinla-linear.onnx", "greycard-best-bayer.onnx"}
+        self.seen, self.wait = [], False
+
+        def measure(weights, shape, device, threads=0, stop=lambda: False):
+            self.seen.append((shape, device))
+            while self.wait and not stop():
+                time.sleep(0.01)
+            if device == "npu" and shape[2] == 608:
+                raise RuntimeError("Exception from src/a.cpp:1:\nZE_RESULT_ERROR_UNKNOWN")
+            return {"seconds": 0.5 if device == "cpu" else 0.25, "problem": "", "off": 0.001, "prepare": 1}
+
+        for m in (mock.patch.dict(os.environ, KLARRAW_DATA=t.name), mock.patch.object(devices, "available", lambda: there),
+                  mock.patch.object(models, "have", lambda f: f in have), mock.patch.object(models, "weights", lambda *a: b""),
+                  mock.patch.object(devices, "measure", measure)):  # fmt: skip
+            m.start()
+            self.addCleanup(m.stop)
+
+    def run_it(self, **q):
+        server.api_bench(q)
+        until = time.monotonic() + 10
+        while server.BENCH.state["running"] and time.monotonic() < until:
+            time.sleep(0.01)
+        return server.BENCH.state
+
+    def test_every_loaded_model_on_every_device(self):
+        s = self.run_it(xtrans=True)
+        self.assertEqual([(i["model"], i["kind"], i["device"], i["state"]) for i in s["items"]],
+                         [("okeinla", "bayer", "cpu", "fertig"), ("okeinla", "bayer", "npu", "fertig"),
+                          ("okeinla", "xtrans", "cpu", "fertig"), ("okeinla", "xtrans", "npu", "fertig"),
+                          ("greycard-best", "bayer", "cpu", "fertig"), ("greycard-best", "bayer", "npu", "Fehler")])  # fmt: skip
+        self.assertAlmostEqual(s["items"][1]["picture"], 0.25 * 50e6 / 896**2, delta=0.1)
+        self.assertIn("ZE_RESULT_ERROR_UNKNOWN", s["text"])
+        self.assertIn("16 s (0.25 s; 0.10%)", s["text"])
+        # and it is there again after a start
+        server.BENCH.state = {"running": False, "items": [], "message": ""}
+        server.last_bench()
+        self.assertEqual(server.BENCH.state["items"], s["items"])
+
+    def test_stopping_keeps_the_last_result(self):
+        self.run_it()
+        self.wait = True
+        server.api_bench({})
+        self.assertTrue(server.batching())
+        with self.assertRaises(server.Refused):
+            server.heavy()
+        server.api_stop({"what": "bench"})
+        until = time.monotonic() + 10
+        while server.BENCH.state["running"] and time.monotonic() < until:
+            time.sleep(0.01)
+        self.assertEqual({i["state"] for i in server.BENCH.state["items"]}, {"abgebrochen"})
+        server.last_bench()
+        self.assertEqual(server.BENCH.state["items"][0]["state"], "fertig")
 
 
 class Net:

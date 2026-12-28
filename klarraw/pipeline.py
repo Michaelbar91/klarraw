@@ -32,7 +32,7 @@ class Settings:
             if hasattr(s, k):
                 setattr(s, k, type(getattr(s, k))(v))
         s.luma, s.chroma = min(max(s.luma, 0), 100), min(max(s.chroma, 0), 100)
-        if s.model != "auto" and s.model not in models.MODELS:
+        if s.model not in models.CHOICES and s.model not in models.MODELS:
             raise ValueError(f"Unbekanntes Modell: {s.model}")
         if s.sharpen not in sharpen.LEVELS:
             raise ValueError(f"Unbekannte Schärfe: {s.sharpen}")
@@ -164,7 +164,7 @@ def keep_highlights(clean, noisy):
 def denoise(frame, settings, region=None, progress=None, stop=lambda: False, clean=None):
     """Denoised and sharpened -> (camera RGB of the region, model id, luma strength). `clean`:
     what the network has made of the frame already."""
-    mid = models.pick(settings.model, frame.kind)
+    mid = models.pick(settings.model, frame.kind, frame.iso)
     engine = models.MODELS[mid]["engine"]
     if clean is None:
         clean = engines.run(frame, mid, region, settings.threads, progress, stop, settings.device)
@@ -249,7 +249,7 @@ def begin(src, settings, progress=None, stop=lambda: False):
     t0, src = time.time(), Path(src)
     stamp = _stamp(src)
     f = load(src, settings)
-    mid = models.pick(settings.model, f.kind)
+    mid = models.pick(settings.model, f.kind, f.iso)
     clean = engines.run(f, mid, None, settings.threads, progress, stop, settings.device)
     return Begun(f, clean, *engines.outcome(), time.time() - t0, stamp)
 

@@ -4,6 +4,8 @@ Modelle (nicht enthalten, werden von der Quelle geladen):
 
 - Okeinla 1.2, GPL-3.0, https://github.com/AyedaOk/okeinla
 - Greycard, GPL-3.0, https://github.com/jessolmstead/greycard (Aufbereitung der Eingaben danach nachgebaut)
+- KlarRaw 1 Fein und KlarRaw 1 Ruhig, GPL-3.0: Greycard Best und Okeinla 1.2, weitertrainiert mit eigenen Aufnahmen,
+  gemeinfreien RAWs (CC0) von https://raw.pixls.us und dem Datensatz von Okeinla (CC BY-SA 4.0)
 - RawNIND in der Fassung von darktable, GPL-3.0, https://github.com/trougnouf/rawnind_jddc und
   https://github.com/darktable-org/darktable-ai
 - NERVE von Philip Hofmann, Apache-2.0, https://huggingface.co/Phips/NERVE

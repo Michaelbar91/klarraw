@@ -15,6 +15,7 @@
     <button role="tab" id="tab-watch" aria-controls="view-watch" aria-selected="false">Überwachung</button>
     <button role="tab" id="tab-compare" aria-controls="view-compare" aria-selected="false">Vergleich</button>
     <button role="tab" id="tab-enlarge" aria-controls="view-enlarge" aria-selected="false">Vergrößern</button>
+    <button role="tab" id="tab-bench" aria-controls="view-bench" aria-selected="false">Benchmark</button>
     <button role="tab" id="tab-models" aria-controls="view-models" aria-selected="false">Modelle</button>
   </nav>
   <span id="version"></span>
@@ -118,6 +119,16 @@
       <div class="row" id="ubar"><button type="button" id="ugo" class="primary" disabled>Vergrößern</button><button type="button" id="ustop" hidden>Abbrechen</button><button type="button" id="ushow" hidden>Ordner öffnen</button><span id="usummary" role="status"></span></div>
       <progress id="utotal" max="1" value="0" hidden></progress>
       <div id="ulist"></div>
+    </section>
+    <section id="view-bench" role="tabpanel" aria-labelledby="tab-bench" hidden>
+      <p class="hint">Misst jedes geladene Modell auf jedem Gerät und rechnet auf ein Bild mit 50 Megapixeln hoch. Beim ersten Mal dauert es deutlich länger, weil jedes Modell für jedes Gerät übersetzt wird. Solange es läuft, warten Stapel und Überwachung.</p>
+      <label class="check"><input type="checkbox" id="bxtrans"> Auch X-Trans (Fujifilm)</label>
+      <label class="check"><input type="checkbox" id="benlarge"> Auch die Modelle zum Vergrößern</label>
+      <div class="row" id="bbar"><button type="button" id="bgo" class="primary">Benchmark starten</button><button type="button" id="bstop" hidden>Abbrechen</button><button type="button" id="bcopy" hidden>Als Text kopieren</button><span id="bsummary" role="status"></span></div>
+      <progress id="btotal" max="1" value="0" hidden></progress>
+      <div id="blist"></div>
+      <p class="hint" id="bnote" hidden>Nur die Zeit der KI. Dazu kommen je Bild Laden, Schärfen und Speichern, die immer die CPU macht. Fett ist das schnellste Gerät je Modell.</p>
+      <textarea id="btext" readonly hidden aria-label="Ergebnis als Text"></textarea>
     </section>
     <section id="view-models" role="tabpanel" aria-labelledby="tab-models" hidden>
       <p class="hint">Die Modelle werden einmalig von ihren Projekten geladen und danach nur noch lokal benutzt. Bilder verlassen diesen Rechner nicht.</p>

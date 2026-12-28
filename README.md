@@ -46,6 +46,12 @@ Einrichten und Updates: siehe [unraid/README.md](unraid/README.md). Bedient wird
 | Greycard Best | Vorgabe für Fujifilm X-Trans |
 | Greycard Balanced | kleinere, schnellere Stufe |
 | RawNIND | am schnellsten bei Bayer |
+| KlarRaw 1 Fein | Greycard Best, für dieses Programm weitertrainiert: feine Zeichnung und kaum noch Farbflecken, bis etwa ISO 12800 |
+| KlarRaw 1 Ruhig | Okeinla, weitertrainiert: schärfer als das Original, ruhige Farben über ISO 12800 |
+
+„KlarRaw 1 (nach ISO)“ nimmt je Bild das passende der beiden; Fujifilm X-Trans rechnet darin Greycard Best.
+Weitertrainiert wurde mit künstlich verrauschten Aufnahmen und mit ISO-Reihen vom Stativ, gemessen an Sony A1 II,
+A7R IV und A9 III. Die ursprünglichen Modelle bleiben die Vorgabe.
 
 Unter „Vergleich“ rechnet KlarRaw denselben Ausschnitt mit allen geladenen Modellen.
 Ziehen in einem Bild verschiebt alle gemeinsam.
@@ -71,6 +77,8 @@ Ziehen in einem Bild verschiebt alle gemeinsam.
   zusätzlich anwenden, sonst wird doppelt korrigiert.
 - Das Ergebnis zeigt bei Sony und Fujifilm immer den ganzen Sensor, auch wenn die Kamera auf 16:9 stand.
 - **Hotpixel entfernen**: ersetzt einzelne defekte Bildpunkte vor dem Entrauschen.
+- **Benchmark** (eigener Tab): misst jedes geladene Modell auf CPU, Grafikeinheit, NPU und Max-Leistung und
+  rechnet auf ein 50-MP-Bild hoch. Das Ergebnis bleibt gespeichert und lässt sich als Text kopieren.
 - **Rechnen auf** (Docker-Image): CPU, Grafikeinheit oder NPU für das Modell; Schärfen und alles Übrige
   rechnet immer die CPU. „Messen“ zeigt, was auf diesem Rechner am schnellsten ist. Das erste Ergebnis
   eines Geräts wird mit dem der CPU verglichen. Weicht es ab oder fällt das Gerät aus, rechnet die CPU

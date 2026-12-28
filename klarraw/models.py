@@ -15,6 +15,7 @@ _OK = "https://huggingface.co/AyedaOk/okeinla/resolve/58c5c5c732d259ac55250bfb05
 _NIND = "https://github.com/darktable-org/darktable-ai/releases/download/release-5.8.0/rawdenoise-nind.dtmodel"
 _NERVE = "https://huggingface.co/Phips/NERVE/resolve/f61758b67f7fd14b778f4ce93fc2694d2295b3a9/onnx/"
 _PH = "https://github.com/Phhofm/models/releases/download/"
+_KR = "https://github.com/Michaelbar91/klarraw/releases/download/modelle-1/"
 
 # file name -> url, bytes, sha256 (a zip member after "|")
 FILES = {
@@ -25,6 +26,8 @@ FILES = {
     "greycard-balanced-bayer.onnx": (_GB + "denoise-v15.onnx", 9037296, "f5845119e0b0ee63c57aad38129aed1c8925e60ec9b7838c6b7a0fa23a84a546"),
     "greycard-balanced-xtrans.onnx": (_GX + "xtrans-balanced.onnx", 9071315, "4e171a34abda0cfd2db683138e8b459b9ce3227b2ab494a361a4cf10cb271ed5"),
     "rawnind.dtmodel": (_NIND, 57700134, "53161dc2ecde1e89228b9a3d58b89141862d0654843cadb46690127fadd357e7"),
+    "klarraw1-fein-bayer.onnx": (_KR + "klarraw1-fein-bayer.onnx", 20297153, "6323fcc7bb02f20d80d894eea1a6d4b2ab2b605b2468d490aaf1cdcc88f5cd8c"),
+    "klarraw1-ruhig-bayer.onnx": (_KR + "klarraw1-ruhig-bayer.onnx", 117179234, "ff62fc45b0d6599f243cba0d51c24a2686b77b666bc487a94a09e8e5bb76d599"),
     "nerve-x2.onnx": (_NERVE + "2x_NERVE_1x3xHxW_fp32_op20.onnx", 7145533, "a499bc54cb9d442a94f63fab201de61c72b32bf88bab6dffffbd5abbb43cb5f7"),
     "nerve-x4.onnx": (_NERVE + "4x_NERVE_1x3xHxW_fp32_op20.onnx", 7228477, "eeecdc430db756f36096b110ee275d860feab6b5c036a7c94e55c82d2d01b616"),
     "mosr-x4.onnx": (_PH + "4xNomos2_hq_mosr/4xNomos2_hq_mosr_fp32.onnx", 17288863, "f31fde6bd0e3475759aa5677d37b43b4e660d75e3629cd096bbc590feb746808"),
@@ -48,6 +51,23 @@ MODELS = {
         "xtrans": "greycard-best-xtrans.onnx",
         "source": "https://github.com/jessolmstead/greycard",
     },
+    # both trained further for this program on real pictures and series from a tripod (Sony)
+    "klarraw1-fein": {
+        "name": "KlarRaw 1 Fein",
+        "note": "Greycard Best, weitertrainiert: feine Zeichnung und kaum noch Farbflecken bis etwa ISO 12800. X-Trans rechnet das originale Greycard Best",
+        "engine": "greycard",
+        "bayer": "klarraw1-fein-bayer.onnx",
+        "xtrans": "greycard-best-xtrans.onnx",
+        "source": "https://github.com/Michaelbar91/klarraw/releases/tag/modelle-1",
+    },
+    "klarraw1-ruhig": {
+        "name": "KlarRaw 1 Ruhig",
+        "note": "Okeinla, weitertrainiert: ruhige Farben bei sehr hohem ISO, schärfer als das Original. X-Trans rechnet das originale Okeinla",
+        "engine": "gain",
+        "bayer": "klarraw1-ruhig-bayer.onnx",
+        "xtrans": "okeinla-linear.onnx",
+        "source": "https://github.com/Michaelbar91/klarraw/releases/tag/modelle-1",
+    },
     "greycard-balanced": {
         "name": "Greycard Balanced",
         "note": "Kleinere, schnellere Stufe von Greycard",
@@ -63,6 +83,22 @@ MODELS = {
         "bayer": "rawnind.dtmodel|rawdenoise-nind/model_bayer.onnx",
         "xtrans": "rawnind.dtmodel|rawdenoise-nind/model_linear.onnx",
         "source": "https://github.com/trougnouf/rawnind_jddc",
+    },
+}
+
+HIGH = 12800  # above this ISO the fine one of KlarRaw 1 leaves blotches of colour in fabrics
+
+# what decides by the picture, and the models it may take
+CHOICES = {
+    "auto": {
+        "name": "Automatisch",
+        "note": "Okeinla für Bayer (Sony, Samsung), Greycard für X-Trans (Fujifilm)",
+        "needs": ["okeinla", "greycard-best"],
+    },
+    "klarraw1": {
+        "name": "KlarRaw 1 (nach ISO)",
+        "note": f"Bis ISO {HIGH} KlarRaw 1 Fein, darüber KlarRaw 1 Ruhig, Fujifilm X-Trans mit Greycard Best",
+        "needs": ["klarraw1-fein", "klarraw1-ruhig"],
     },
 }
 
@@ -114,13 +150,20 @@ def model_dir():
     return d
 
 
-def pick(model, kind):
-    """The model id for a camera: `auto` resolved."""
+def pick(model, kind, iso=0):
+    """The model id for a picture: the entries of CHOICES resolved."""
+    if model == "klarraw1":
+        return "klarraw1-ruhig" if kind == "bayer" and (iso or 0) > HIGH else "klarraw1-fein"
     if model != "auto":
         return model
     # measured on X-Trans: greycard's joint demosaic keeps fine mesh free of false colour;
     # on Bayer okeinla is the cleanest and truest in deep shadows
     return "greycard-best" if kind == "xtrans" else "okeinla"
+
+
+def needed(model):
+    """The models that must be loaded for a choice."""
+    return CHOICES[model]["needs"] if model in CHOICES else [model]
 
 
 def files_of(model, kind=None):

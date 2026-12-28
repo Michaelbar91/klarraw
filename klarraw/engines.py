@@ -126,7 +126,13 @@ def _xfold(i, n, offset):
     return np.where((i >= 0) & (i < n), i, lo + j)
 
 
-GREYCARD_SHAPE = (1, 4, (1024 + 2 * MARGIN) // 2, (1024 + 2 * MARGIN) // 2)  # as below, whole pictures
+# of whole pictures, as below: what one tile feeds the network, and the pixels it finishes
+TILES = {
+    ("greycard", "bayer"): ((1, 4, (1024 + 2 * MARGIN) // 2, (1024 + 2 * MARGIN) // 2), 1024**2),
+    ("greycard", "xtrans"): ((1, 1, 1008 + 2 * MARGIN, 1008 + 2 * MARGIN), 1008**2),
+    ("gain", "bayer"): ((1, 4, 512, 512), 896**2),
+    ("gain", "xtrans"): ((1, 3, 512, 512), 448**2),
+}
 
 
 def _greycard_bayer(f, s, region, progress, stop):

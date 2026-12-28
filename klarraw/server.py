@@ -19,7 +19,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import __version__, devices, dng, engines, models, native, pipeline, rawio, render, report, upscale, watch
+from . import __version__, bench, devices, dng, engines, models, native, pipeline, rawio, render, report, upscale, watch
 
 WEB = Path(__file__).with_name("web")
 COMPARE = 832  # side of the compared crop
@@ -121,13 +121,15 @@ class Batch:
         self.state = {"running": False, "items": [], "message": ""}
 
     def start(self, files, src, out, work):
+        self.begin([{"name": str(p.relative_to(src)), "state": "wartet", "progress": 0} for p in files], work, out=str(out))
+
+    def begin(self, items, work, **more):
         with self.lock:
             if self.thread and self.thread.is_alive():
                 raise Refused("Es läuft bereits ein Stapel")
             self.stop.clear()
             self.state = {
-                "running": True, "started": time.time(), "out": str(out), "message": "",
-                "items": [{"name": str(p.relative_to(src)), "state": "wartet", "progress": 0} for p in files],
+                "running": True, "started": time.time(), "message": "", "items": items, **more,
             }  # fmt: skip
             self.thread = threading.Thread(
                 target=self._run, args=(work,), daemon=True
@@ -160,7 +162,7 @@ class Batch:
 
 
 def batching():
-    return BATCH.state["running"] or ENLARGE.state["running"]
+    return any(b.state["running"] for b in (BATCH, ENLARGE, BENCH))
 
 
 @contextmanager
@@ -512,6 +514,7 @@ class Downloads:
 BUSY = threading.Lock()  # one heavy computation at a time
 BATCH = Batch()
 ENLARGE = Batch()
+BENCH = Batch()
 WATCH = Watch()
 DOWNLOADS = Downloads()
 IMAGES = OrderedDict()  # finished JPEGs of the comparison
@@ -576,7 +579,7 @@ def api_preview(q):
             "image": keep(render.encode(pic, size=1400)),
             "camera": f"{f.make} {f.model}".strip(), "iso": f.iso, "kind": f.kind,
             "width": w if f.flip in (0, 3) else h, "height": h if f.flip in (0, 3) else w,
-            "crop": COMPARE, "auto": models.pick("auto", f.kind),
+            "crop": COMPARE, "auto": models.pick(st.model if st.model in models.CHOICES else "auto", f.kind, f.iso),
             "luma": round(pipeline.strength(st, f.iso)[0] * 100),
             "lens": f.lens_name, "corrected": bool(f.lens),
         }  # fmt: skip
@@ -662,8 +665,7 @@ def api_files(q):
 
 
 def ready_to_go(settings, out):
-    need = ["okeinla", "greycard-best"] if settings.model == "auto" else [settings.model]
-    loaded(need)
+    loaded(models.needed(settings.model))
     writable(out)
 
 
@@ -765,12 +767,12 @@ def api_enlarge(q):
 
 
 def api_stop(q):
-    (ENLARGE if q.get("what") == "enlarge" else BATCH).stop.set()
+    {"enlarge": ENLARGE, "bench": BENCH}.get(q.get("what"), BATCH).stop.set()
     return {}
 
 
 def api_status(q):
-    return {"batch": BATCH.state, "enlarge": ENLARGE.state, "now": time.time(), "doing": devices.doing, "watch": WATCH.state, "downloads": DOWNLOADS.state}
+    return {"batch": BATCH.state, "enlarge": ENLARGE.state, "bench": BENCH.state, "now": time.time(), "doing": devices.doing, "watch": WATCH.state, "downloads": DOWNLOADS.state}
 
 
 def api_download(q):
@@ -788,12 +790,10 @@ def api_measure(q):
     """Time one tile of the chosen model on one device."""
     st = pipeline.Settings.of(q.get("settings"))
     model = models.pick(st.model, "bayer")
-    if devices.ov is None:
-        raise Refused("In dieser Fassung rechnet nur die CPU")
     heavy()
     try:
         engines.release()  # gives its memory to the measurement
-        shape = (1, 4, 512, 512) if models.MODELS[model]["engine"] == "gain" else engines.GREYCARD_SHAPE
+        shape, _ = bench.tile(model, "bayer")
         r = devices.measure(models.weights(model, "bayer"), shape, st.device, st.threads)
         log(f"Messung {model} auf {st.device}: {r}")
         return r
@@ -801,8 +801,46 @@ def api_measure(q):
         BUSY.release()
 
 
+def bench_file():
+    return models.data_dir() / "benchmark.json"
+
+
+def api_bench(q):
+    """Every loaded model on every device there is."""
+    there = [d for d in devices.available() if d["ok"]]
+    todo = bench.plan(bool(q.get("xtrans")), bool(q.get("enlarge")))
+    if not todo:
+        raise Refused("Bitte zuerst unter „Modelle“ mindestens ein Modell laden")
+    threads = pipeline.Settings.of({"threads": q.get("threads", 0)}).threads
+    items = [{"name": bench.label(m, k), "model": m, "kind": k, "device": d["id"], "state": "wartet", "progress": 0}
+             for m, k in todo for d in there]  # fmt: skip
+
+    def work(items, stop):
+        engines.release()  # gives its memory to the measurements
+        bench.run(items, threads, stop)
+        BENCH.state["text"] = bench.text(BENCH.state, __version__)
+        log(BENCH.state["text"])
+        if not stop():
+            keep_bench()
+
+    BENCH.begin(items, work, devices=there, text="")
+    return {"count": len(items)}
+
+
+def keep_bench():
+    d = {**{k: BENCH.state[k] for k in ("started", "items", "devices", "text", "message")}, "finished": time.time()}
+    watch.write(bench_file(), d)
+
+
+def last_bench():
+    """After a start of the program: the last complete result."""
+    d = watch.read(bench_file())
+    if d.get("items"):
+        BENCH.state = {**d, "running": False}
+
+
 def api_init(q):
-    return {"version": __version__, "models": models.status(), "saved": saved(), "cores": native.cores(),
+    return {"version": __version__, "models": models.status(), "choices": [{"id": k, **c} for k, c in models.CHOICES.items()], "saved": saved(), "cores": native.cores(),
             "defaults": asdict(pipeline.Settings()), "exiftool": bool(dng.exiftool()),
             "data": str(models.data_dir()), "local": Handler.hosts is not None}  # fmt: skip
 
@@ -843,6 +881,7 @@ def api_quit(q):
         raise Refused("Der Server wird über den Container beendet")
     BATCH.stop.set()
     ENLARGE.stop.set()
+    BENCH.stop.set()
     WATCH.stop.set()
     threading.Timer(0.3, os._exit, (0,)).start()
     return {}
@@ -959,6 +998,7 @@ def finish(*_):
     def end():
         BATCH.stop.set()
         ENLARGE.stop.set()
+        BENCH.stop.set()
         WATCH.stop.set()  # still on for the next start
         until = time.monotonic() + 8
         while BUSY.locked() and time.monotonic() < until:

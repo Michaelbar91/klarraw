@@ -41,7 +41,7 @@ def main():
     ap = argparse.ArgumentParser(prog="klarraw")
     ap.add_argument("paths", nargs="*", help="RAW-Dateien oder Ordner; ohne: Oberfläche")
     ap.add_argument("--out", help="Zielordner")
-    ap.add_argument("--model", default="auto", choices=["auto", *models.MODELS])
+    ap.add_argument("--model", default="auto", choices=[*models.CHOICES, *models.MODELS])
     ap.add_argument("--luma", type=int, help="0 bis 100; ohne: nach ISO")
     ap.add_argument("--chroma", type=int, default=100)
     ap.add_argument("--sharpen", default="standard", choices=list(sharpen.LEVELS))
@@ -56,7 +56,7 @@ def main():
     a = ap.parse_args()
 
     if a.fetch:
-        for m in ["okeinla", "greycard-best"] if a.model == "auto" else [a.model]:
+        for m in models.needed(a.model):
             models.fetch(m)
     if a.paths:
         st = pipeline.Settings.of(
@@ -92,6 +92,7 @@ def main():
     if not local:
         signal.signal(signal.SIGTERM, server.finish)
         server.free_when_idle()
+    server.last_bench()
     server.WATCH.resume()
     try:
         srv.serve_forever()

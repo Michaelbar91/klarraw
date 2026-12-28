@@ -131,6 +131,7 @@ class Session:
     def __init__(self, weights, device="cpu", threads=0):
         self.weights, self.device, self.threads = weights, device, threads
         self.problem = ""
+        self.off = None  # by how much a device differed from the CPU
         self._made, self._cpu, self._cpu_lock = {}, {}, threading.Lock()
         self._name = core().read_model(weights).inputs[0].get_any_name()
 
@@ -165,6 +166,7 @@ class Session:
                 run = self._make(device, x.shape, full)
                 off = float(np.sqrt(np.mean((run(test) - want) ** 2)) / max(float(want.std()), 1e-9))
                 if off < TOLERANCE:
+                    self.off = off
                     return run
             raise RuntimeError(f"Ergebnis weicht um {off:.1%} von der CPU ab")  # NaN too
         finally:
@@ -256,15 +258,17 @@ class Session:
                 t.join()
 
 
-def measure(weights, shape, device, threads=0, seconds=4.0):
-    """Seconds per tile on a device -> {seconds, problem}."""
+def measure(weights, shape, device, threads=0, seconds=4.0, stop=lambda: False):
+    """Time tiles on a device -> {seconds per tile, problem, off: difference from the CPU,
+    prepare: seconds until the first tile was done}."""
     x = np.random.default_rng(1).normal(0.2, 0.03, shape).astype(np.float32)
-    s = Session(weights, device, threads)
+    t0 = time.monotonic()
+    s = Session(weights, device, threads) if ov else _Plain(weights, threads)
     feed = {s.get_inputs()[0].name: x}
     marks, end = [], [0.0]
 
     def tiles():
-        while not marks or len(marks) < 6 or time.monotonic() < end[0]:
+        while not stop() and (len(marks) < 6 or time.monotonic() < end[0]):
             yield None, feed
 
     for _ in s.stream(tiles()):
@@ -274,4 +278,24 @@ def measure(weights, shape, device, threads=0, seconds=4.0):
             break
     # the first tile holds the preparation, the second and third fill the pipe
     per = (marks[-1] - marks[2]) / (len(marks) - 3) if len(marks) > 3 and not s.problem else None
-    return {"seconds": per and round(per, 3), "problem": s.problem}
+    return {"seconds": per and round(per, 3), "problem": s.problem, "off": s.off,
+            "prepare": round(marks[0] - t0, 1) if marks else None}  # fmt: skip
+
+
+class _Plain:
+    """Without OpenVINO: onnxruntime on the CPU, for `measure`."""
+
+    problem, off = "", None
+
+    def __init__(self, weights, threads):
+        import onnxruntime as ort
+
+        so = ort.SessionOptions()
+        so.log_severity_level = 3
+        so.intra_op_num_threads = threads or native.cores()
+        self.net = ort.InferenceSession(weights, so, providers=["CPUExecutionProvider"])
+        self.get_inputs = self.net.get_inputs
+
+    def stream(self, jobs):
+        for key, feed in jobs:
+            yield key, self.net.run(None, feed)[0]

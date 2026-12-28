@@ -28,7 +28,7 @@ function paint() {
   $("chroma-out").textContent = $("chroma").value + " %";
   $("luma-row").hidden = $("auto_strength").checked;
   const m = models.find((m) => m.id === $("model").value);
-  $("model-note").textContent = m ? m.note : "Okeinla für Bayer (Sony, Samsung), Greycard für X-Trans (Fujifilm)";
+  $("model-note").textContent = (m || init.choices.find((c) => c.id === $("model").value) || { note: "" }).note;
 }
 
 // ---- where to compute
@@ -59,13 +59,13 @@ $("measure").onclick = guard(async () => {
   } finally { $("measure").disabled = false; }
 });
 
-const TABS = ["batch", "watch", "compare", "enlarge", "models"];
+const TABS = ["batch", "watch", "compare", "enlarge", "bench", "models"];
 function tab(name) {
   for (const t of TABS) {
     $("view-" + t).hidden = t !== name;
     $("tab-" + t).setAttribute("aria-selected", t === name);
   }
-  $("settings").hidden = name === "enlarge"; // it is about RAW files
+  $("settings").hidden = name === "enlarge" || name === "bench"; // it is about RAW files
   if (name === "compare" && files.length && !preview) guard(loadPreview)();
 }
 for (const t of TABS) $("tab-" + t).onclick = () => tab(t);
@@ -101,7 +101,7 @@ function table(rows, head) {
 }
 
 $("go").onclick = guard(async () => {
-  const need = $("model").value === "auto" ? ["okeinla", "greycard-best"] : [$("model").value];
+  const need = (init.choices.find((c) => c.id === $("model").value) || { needs: [$("model").value] }).needs;
   if (models.some((m) => need.includes(m.id) && !m.ready)) { tab("models"); throw new Error("Bitte zuerst laden: " + models.filter((m) => need.includes(m.id) && !m.ready).map((m) => m.name).join(", ")); }
   await call("start", request()); running = true; await poll();
 });
@@ -124,7 +124,7 @@ async function poll() {
   const s = await call("status"), b = s.batch, was = running;
   running = b.running;
   downloads(s.downloads); $("doing").textContent = s.doing; $("doing").hidden = !s.doing;
-  drawWatch(s.watch); drawEnlarge(s);
+  drawWatch(s.watch); drawEnlarge(s); drawBench(s);
   if (!b.items.length || (!running && !was)) return;
   const done = b.items.reduce((a, i) => a + (["wartet", "läuft"].includes(i.state) ? i.progress : 1), 0);
   const count = (st) => b.items.filter((i) => i.state === st).length;
@@ -157,7 +157,7 @@ function drawWatch(w) {
   $("wstate").textContent = !w.on ? "Aus" : w.message || (busy ? "Verarbeitet neue Bilder" + (w.waiting ? `, ${w.waiting} warten` : "") : w.copying ? `${w.copying} neu, wartet auf das Ende des Kopierens` : w.looked ? "Wartet auf neue Bilder" : "Liest den Ordner …");
   $("wstate").className = w.on && w.message ? "Fehler" : w.on ? "fertig" : "";
   const s = w.settings, m = models.find((m) => m.id === s.model), d = devices.find((d) => d.id === w.device);
-  $("wactive").textContent = !w.on ? "" : [`Überwacht ${w.folder}`, `Ergebnisse ${w.out ? "in " + w.out : "in KlarRaw neben den Bildern"}`, m ? m.name : "Modell automatisch",
+  $("wactive").textContent = !w.on ? "" : [`Überwacht ${w.folder}`, `Ergebnisse ${w.out ? "in " + w.out : "in KlarRaw neben den Bildern"}`, m ? m.name : "Modell " + (init.choices.find((c) => c.id === s.model) || { name: "Automatisch" }).name,
     "Schärfe " + [...$("sharpen").options].find((o) => o.value === s.sharpen).textContent, d && devices.length > 1 && d.name, [...$("wevery").options].find((o) => +o.value === w.every)?.textContent,
     w.looked && "zuletzt nachgesehen " + new Date(w.looked * 1000).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" })].filter(Boolean).join(" · ");
   $("wlist").replaceChildren(...(w.items.length ? [table(w.items.slice().reverse().map((i) => [new Date(i.at * 1000).toLocaleString("de-DE", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }), ...row(i)]), ["Beginn", "Datei", "Status", "Modell, Stärke", "Zeit"])] : []));
@@ -224,6 +224,42 @@ $("ushow").onclick = guard(() => call("open", { path: $("ushow").dataset.path })
 for (const id of ["usource", "uout"]) $(id).onchange = guard(readPictures);
 for (const id of ["umodel", "uscale"]) $(id).onchange = drawPictures;
 
+// ---- benchmark
+let benching = false, benchKey = "";
+function drawBench(s) {
+  const b = s.bench, key = JSON.stringify([b, s.doing]);
+  benching = b.running;
+  if (key === benchKey) return;
+  benchKey = key;
+  $("bgo").hidden = benching; $("bstop").hidden = !benching; if (!benching) $("bstop").disabled = false;
+  $("btotal").hidden = !benching; $("bcopy").hidden = benching || !b.text; if (benching) $("btext").hidden = true;
+  if (!b.items.length) return;
+  const now = b.items.find((i) => i.state === "läuft"), over = b.items.filter((i) => !["wartet", "läuft"].includes(i.state)).length;
+  const name = (id) => b.devices.find((d) => d.id === id).name.replace(/ \(.*/, "");
+  $("btotal").value = over / b.items.length;
+  $("bsummary").textContent = b.message || (now ? `${over + 1} von ${b.items.length}: ${now.name} auf ${name(now.device)}` : benching ? "Beginnt …" : b.items.some((i) => i.state === "abgebrochen") ? "Abgebrochen"
+    : `Gemessen am ${new Date(b.finished * 1000).toLocaleString("de-DE", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}, Dauer ${time(b.finished - b.started)}`);
+  const rows = [...new Set(b.items.map((i) => i.name))].map((n) => {
+    const own = b.items.filter((i) => i.name === n), best = Math.min(...own.map((i) => i.picture || Infinity));
+    return [n, ...own.map((i) => {
+      if (!i.picture) return el("span", { className: i.state, textContent: { wartet: "", "läuft": "misst …", abgebrochen: "–", Fehler: "geht nicht" }[i.state], title: i.problem || "" });
+      const e = el(i.picture === best ? "strong" : "span", { textContent: time(i.picture) });
+      return el("div", {}, e, el("span", { className: "note", textContent: `${String(i.seconds).replace(".", ",")} s je Kachel` }));
+    })];
+  });
+  $("blist").replaceChildren(table(rows, ["Modell", ...b.devices.map((d) => name(d.id))]));
+  const bad = b.items.filter((i) => i.state === "Fehler");
+  $("blist").append(...bad.map((i) => el("p", { className: "hint", textContent: `${i.name}, ${name(i.device)}: ${i.problem}` })));
+  $("bnote").hidden = !b.items.some((i) => i.picture); $("btext").value = b.text || "";
+}
+$("bgo").onclick = guard(async () => { await call("bench", { xtrans: $("bxtrans").checked, enlarge: $("benlarge").checked, threads: +$("threads").value }); await poll(); });
+$("bstop").onclick = guard(async () => { $("bstop").disabled = true; await call("stop", { what: "bench" }); });
+$("bcopy").onclick = () => { // without https the browser offers no clipboard: show the text as well
+  $("btext").hidden = false; $("btext").select();
+  $("bcopy").textContent = document.execCommand("copy") ? "Kopiert" : "Text ist markiert";
+  setTimeout(() => { $("bcopy").textContent = "Als Text kopieren"; }, 2500);
+};
+
 // ---- comparison
 let previewNo = 0, previewing = Promise.resolve();
 async function loadPreview() {
@@ -242,7 +278,7 @@ async function loadPreview() {
   if (n !== previewNo) return;
   preview = p; spot = [0.5, 0.5];
   $("preview").onload = mark; $("preview").src = p.image; $("stage").hidden = false; $("compare").disabled = false;
-  $("cinfo").textContent = `${p.camera}, ISO ${p.iso || "unbekannt"}, ${p.kind === "bayer" ? "Bayer" : "X-Trans"}. ${p.lens || "Objektiv unbekannt"}: ${p.corrected ? "Korrekturdaten vorhanden" : "keine Korrekturdaten"}. Automatisch: ${models.find((m) => m.id === p.auto).name}. Ins Bild klicken, um den Ausschnitt zu setzen.`;
+  $("cinfo").textContent = `${p.camera}, ISO ${p.iso || "unbekannt"}, ${p.kind === "bayer" ? "Bayer" : "X-Trans"}. ${p.lens || "Objektiv unbekannt"}: ${p.corrected ? "Korrekturdaten vorhanden" : "keine Korrekturdaten"}. ${(init.choices.find((c) => c.id === $("model").value) || init.choices[0]).name}: ${models.find((m) => m.id === p.auto).name}. Ins Bild klicken, um den Ausschnitt zu setzen.`;
 }
 function mark() {
   if (!preview) return;
@@ -331,7 +367,7 @@ $("settings").oninput = paint;
 for (const id of ["folder", "out", "recursive"]) $(id).onchange = guard(scan);
 $("lens").onchange = $("hot_pixels").onchange = () => { preview = null; if (!$("view-compare").hidden) guard(loadPreview)(); };
 $("quit").onclick = guard(async () => {
-  if ((running || enlarging) && !confirm("Der Stapel läuft noch. Trotzdem beenden?")) return;
+  if ((running || enlarging || benching) && !confirm("Der Stapel läuft noch. Trotzdem beenden?")) return;
   if (!$("woff").hidden && !confirm("Danach werden neue Bilder erst beim nächsten Start von KlarRaw verarbeitet. Beenden?")) return;
   await call("quit"); document.body.replaceChildren(el("p", { textContent: "KlarRaw ist beendet. Dieses Fenster kann geschlossen werden.", style: "padding:20px" })); clearInterval(timer);
 });
@@ -340,7 +376,7 @@ let timer;
 guard(async () => {
   init = await call("init"); models = init.models;
   $("version").textContent = init.version; $("datadir").textContent = "Ablage: " + init.data; $("quit").hidden = !init.local;
-  $("model").append(el("option", { value: "auto", textContent: "Automatisch" }), ...denoisers().map((m) => el("option", { value: m.id, textContent: m.name })));
+  $("model").append(...[...init.choices, ...denoisers()].map((m) => el("option", { value: m.id, textContent: m.name })));
   $("umodel").append(...models.filter((m) => m.enlarges).map((m) => el("option", { value: m.id, textContent: m.name })));
   $("threads").append(el("option", { value: 0, textContent: `Alle (${init.cores})` }));
   for (let i = 1; i < init.cores; i++) $("threads").append(el("option", { value: i, textContent: i }));
