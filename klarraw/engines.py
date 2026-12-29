@@ -1,6 +1,7 @@
 """Die Netze ausfuehren: Mosaik rein, entrauschtes Kamera-RGB raus.
 
 greycard: Python port of greycard-ai's tiling (bayer_tiles, xtrans_tiles), GPL-3.0-or-later.
+klar (KlarRaw 2): own network, one for both colour patterns.
 gain family (RawNIND, Okeinla): input contract of darktable-ai's manifests, GPL-3.0; the
 per-tile fit with one gain and a small offset per channel follows RapidRoom's findings.
 """
@@ -85,6 +86,8 @@ def run(frame, model, region=None, threads=0, progress=None, stop=lambda: False,
     fn = {
         ("greycard", "bayer"): _greycard_bayer,
         ("greycard", "xtrans"): _greycard_xtrans,
+        ("klar", "bayer"): _klar,
+        ("klar", "xtrans"): _klar,
         ("gain", "bayer"): _gain_bayer,
         ("gain", "xtrans"): _gain_linear,
     }[models.MODELS[model]["engine"], frame.kind]
@@ -130,6 +133,8 @@ def _xfold(i, n, offset):
 TILES = {
     ("greycard", "bayer"): ((1, 4, (1024 + 2 * MARGIN) // 2, (1024 + 2 * MARGIN) // 2), 1024**2),
     ("greycard", "xtrans"): ((1, 1, 1008 + 2 * MARGIN, 1008 + 2 * MARGIN), 1008**2),
+    ("klar", "bayer"): ((1, 7, 1024 + 2 * MARGIN, 1024 + 2 * MARGIN), 1024**2),
+    ("klar", "xtrans"): ((1, 7, 1008 + 2 * MARGIN, 1008 + 2 * MARGIN), 1008**2),
     ("gain", "bayer"): ((1, 4, 512, 512), 896**2),
     ("gain", "xtrans"): ((1, 3, 512, 512), 448**2),
 }
@@ -148,7 +153,7 @@ def _greycard_bayer(f, s, region, progress, stop):
     def fold(i, axis):
         return _fold(i, f.shape[axis])
 
-    return _greycard(f, s, region, progress, stop, tile, 2, fold, prepare, vst)
+    return _tiles(f, s, region, progress, stop, tile, 2, fold, prepare, _back(vst))
 
 
 def _greycard_xtrans(f, s, region, progress, stop):
@@ -167,10 +172,59 @@ def _greycard_xtrans(f, s, region, progress, stop):
     def fold(i, axis):
         return _xfold(i, f.shape[axis], f.phase[axis])
 
-    return _greycard(f, s, region, progress, stop, tile, 6, fold, prepare, vst)
+    return _tiles(f, s, region, progress, stop, tile, 6, fold, prepare, _back(vst))
 
 
-def _greycard(f, s, region, progress, stop, tile, period, fold, prepare, vst):
+def _back(vst):
+    return lambda _, rgb: [vst[c].inverse_clean(rgb[c]) for c in range(3)]
+
+
+def _spread(a):
+    """Sums over 5 x 5 pixels, weighted 1 4 6 4 1 each way; nothing beyond the edge."""
+    for axis in (1, 2):
+        p = np.pad(a, [(2, 2) if i == axis else (0, 0) for i in range(3)])
+        n = a.shape[axis]
+        at = [p[:, k : k + n] if axis == 1 else p[:, :, k : k + n] for k in range(5)]
+        a = at[0] + at[4]
+        a += 4 * (at[1] + at[3])
+        a += 6 * at[2]
+    return a
+
+
+def _klar(f, s, region, progress, stop):
+    """In: the stabilised mosaic, one plane per colour, 1 = white; which colour a pixel measures;
+    how strong the noise is. Out: what a coarse guess at the colours (_spread) lacks."""
+    period = f.cfa.shape[0]
+    whole = region[2:] == f.shape
+    tile = (1024 if whole else 512) if period == 2 else (1008 if whole else 528)
+    side = tile + 2 * MARGIN
+    vst = [Vst(f.a[c], f.b[c]) for c in range(3)]
+    white = np.array([v.forward(np.float32(1)) for v in vst], np.float32)[:, None, None]
+    # every tile starts at the pattern's phase, less the margin
+    start = [p - MARGIN for p in f.phase]
+    cfa = np.roll(f.cfa, [-(k % period) for k in start], (0, 1))
+    cfa = np.tile(cfa, (side // period + 1,) * 2)[:side, :side]
+    mask = np.stack([cfa == c for c in range(3)]).astype(np.float32)
+    share = 1 / np.maximum(_spread(mask), 1e-6)
+    strong = ((np.log2(1 / white) + 10) / 10 * mask).sum(0, keepdims=True)
+
+    def stable(win):
+        return np.stack([vst[c].forward(win) for c in range(3)]) / white * mask
+
+    def prepare(win):
+        return {"klar": np.concatenate([stable(win), mask, strong])[None]}
+
+    def finish(win, rgb):
+        rgb = (rgb + _spread(stable(win)) * share) * white
+        return [vst[c].inverse_clean(rgb[c]) for c in range(3)]
+
+    def fold(i, axis):
+        return _fold(i, f.shape[axis]) if period == 2 else _xfold(i, f.shape[axis], f.phase[axis])
+
+    return _tiles(f, s, region, progress, stop, tile, period, fold, prepare, finish)
+
+
+def _tiles(f, s, region, progress, stop, tile, period, fold, prepare, finish):
     y0, x0, h, w = region
     side = tile + 2 * MARGIN
     out = np.empty((h, w, 3), np.float32)
@@ -187,7 +241,7 @@ def _greycard(f, s, region, progress, stop, tile, period, fold, prepare, vst):
                 iy = fold(oy - MARGIN + np.arange(side), 0)
                 ix = fold(ox - MARGIN + np.arange(side), 1)
                 raw = f.x[np.ix_(iy, ix)]
-                # nothing below black: the network was trained on samples cut there
+                # nothing below black: the networks were trained on samples cut there
                 yield (oy, ox, raw), prepare(np.maximum(raw, 0.0))
 
     for done, ((oy, ox, raw), rgb) in enumerate(_each(s, jobs()), 1):
@@ -195,7 +249,7 @@ def _greycard(f, s, region, progress, stop, tile, period, fold, prepare, vst):
         if not np.isfinite(rgb).all():
             raise RuntimeError("Das Modell lieferte ungültige Werte")
         # that cut, and heavy noise, tint the dark areas
-        v = [vst[c].inverse_clean(rgb[c]) for c in range(3)]
+        v = finish(np.maximum(raw, 0.0), rgb)
         drift = _Drift(v)
         a0, a1 = max(oy, y0), min(oy + tile, y0 + h)
         b0, b1 = max(ox, x0), min(ox + tile, x0 + w)

@@ -670,7 +670,7 @@ def ready_to_go(settings, out):
 
 
 def loaded(need):
-    missing = [m["name"] for m in models.status() if m["id"] in need and not m["ready"]]
+    missing = [models.ALL[m]["name"] for m in need if not models.ready(m)]
     if missing:
         raise Refused("Bitte zuerst laden: " + ", ".join(missing))
 

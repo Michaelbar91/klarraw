@@ -60,6 +60,17 @@ def core():
         return _core
 
 
+def sample(shape):
+    """A tile to measure with: even brightness and noise."""
+    x = np.random.default_rng(1).normal(0.2, 0.03, shape).astype(np.float32)
+    if shape[1] == 7:  # KlarRaw 2: one plane per colour, which colour a pixel measures, the noise
+        y, k = np.mgrid[: shape[2], : shape[3]]
+        x[:, 3:6] = np.stack([y % 2 + k % 2 == c for c in range(3)])
+        x[:, :3] *= x[:, 3:6]
+        x[:, 6] = 0.3
+    return x
+
+
 def structured(x):
     """The tile with stripes, squares and a slope of brightness laid over it. On an even tile the
     result hardly spreads, and the harmless rounding of half precision would look like a fault."""
@@ -68,7 +79,10 @@ def structured(x):
     slope = 0.2 + 1.2 * k / w
     squares = np.where((y // 64 + k // 64) % 2, 1.0, 0.5)
     stripes = np.where((y > h // 2) & (k // 8 % 2 == 1), 0.7, 1.0)
-    return (x * (slope * squares * stripes)).astype(np.float32)
+    out = (x * (slope * squares * stripes)).astype(np.float32)
+    if x.shape[1] == 7:  # only its first planes are brightness
+        out[:, 3:] = x[:, 3:]
+    return out
 
 
 def short(error):
@@ -261,7 +275,7 @@ class Session:
 def measure(weights, shape, device, threads=0, seconds=4.0, stop=lambda: False):
     """Time tiles on a device -> {seconds per tile, problem, off: difference from the CPU,
     prepare: seconds until the first tile was done}."""
-    x = np.random.default_rng(1).normal(0.2, 0.03, shape).astype(np.float32)
+    x = sample(shape)
     t0 = time.monotonic()
     s = Session(weights, device, threads) if ov else _Plain(weights, threads)
     feed = {s.get_inputs()[0].name: x}

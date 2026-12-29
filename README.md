@@ -53,6 +53,10 @@ Einrichten und Updates: siehe [unraid/README.md](unraid/README.md). Bedient wird
 Weitertrainiert wurde mit künstlich verrauschten Aufnahmen und mit ISO-Reihen vom Stativ, gemessen an Sony A1 II,
 A7R IV und A9 III. Die ursprünglichen Modelle bleiben die Vorgabe.
 
+**KlarRaw 2** ist ein eigenes, von Grund auf trainiertes Netz: ein Modell für jede ISO, für Bayer und X-Trans. Es ist
+bisher nicht veröffentlicht. Wer die Datei `klarraw2.onnx` hat, legt sie in den Ordner `models` der Ablage (Docker:
+`/daten/models`) und lädt die Seite neu, dann erscheint es in der Auswahl.
+
 Unter „Vergleich“ rechnet KlarRaw denselben Ausschnitt mit allen geladenen Modellen.
 Ziehen in einem Bild verschiebt alle gemeinsam.
 

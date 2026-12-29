@@ -322,7 +322,7 @@ function downloads(d) {
   for (const m of models) {
     const s = d[m.id] || {}, was = m.dl || {};
     if (s.running !== was.running || s.progress !== was.progress || s.error !== was.error) { m.dl = s; changed = true; }
-    if (was.running && !s.running) guard(async () => { const i = await call("init"); i.models.forEach((x, k) => Object.assign(models[k], x)); drawModels(); })();
+    if (was.running && !s.running) guard(async () => { const i = await call("init"); i.models.forEach((x) => Object.assign(models.find((m) => m.id === x.id) || {}, x)); drawModels(); })();
   }
   if (changed) drawModels();
 }
@@ -383,6 +383,7 @@ guard(async () => {
   const s = { ...init.defaults, ...(init.saved.settings || {}) };
   for (const [k, v] of Object.entries(s)) { const e = $(k); if (e) e.type === "checkbox" ? e.checked = v : e.value = v; }
   if (!$("threads").value) $("threads").value = 0;
+  if (!$("model").value) $("model").value = init.defaults.model; // its file is gone
   $("folder").value = init.saved.folder || ""; $("out").value = init.saved.out || ""; $("recursive").checked = !!init.saved.recursive; $("existing").value = init.saved.existing || "skip";
   const st = await call("status");
   $("wfolder").value = st.watch.folder; $("wout").value = st.watch.out; $("wevery").value = st.watch.every;

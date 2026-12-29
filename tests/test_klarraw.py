@@ -832,6 +832,62 @@ class Running(unittest.TestCase):
 
 
 
+class OwnNetwork(unittest.TestCase):
+    """KlarRaw 2: what goes into the network and comes out, and that it is only there as a file."""
+
+    def frame(self, kind, light):
+        cfa = {"bayer": rawio.RGGB, "xtrans": rawio.XTRANS}[kind]
+        phase = (1, 0) if kind == "bayer" else (4, 2)
+        cfa = np.roll(cfa, phase, (0, 1))
+        h, w = light.shape[:2]
+        n = len(cfa)
+        colour = np.tile(cfa, (h // n + 1, w // n + 1))[:h, :w]
+        x = np.take_along_axis(light, colour[..., None], 2)[..., 0].astype(np.float32)
+        return SimpleNamespace(x=x, shape=x.shape, cfa=cfa, phase=phase, kind=kind, colour=colour,
+                               a=np.array([3e-4, 2e-4, 4e-4]), b=np.array([2e-6, 1e-6, 3e-6]))  # fmt: skip
+
+    def test_what_the_network_sees_and_what_comes_back(self):
+        light = np.broadcast_to(np.float32([0.1, 0.4, 0.25]), (700, 900, 3))
+        for kind in ("bayer", "xtrans"):
+            for region in ((0, 0, 700, 900), (130, 201, 300, 250)):
+                f, seen = self.frame(kind, light), []
+
+                class Net:
+                    def run(self, _, feed):
+                        seen.append(feed["klar"])
+                        return [np.zeros((1, 3, *feed["klar"].shape[2:]), np.float32)]
+
+                got = engines._klar(f, Net(), region, lambda *a: None, lambda: False)
+                self.assertEqual(got.shape, (*region[2:], 3))
+                # an even picture is known from its samples alone: nothing for the network to add
+                np.testing.assert_allclose(got, light[: region[2], : region[3]], rtol=2e-3)
+                for x in seen:
+                    self.assertEqual(x.shape[1], 7)
+                    self.assertTrue(x.shape[2] % 16 == x.shape[3] % 16 == 0)
+                    self.assertTrue((x[0, 3:6].sum(0) == 1).all())
+                    self.assertTrue((x[0, :3][x[0, 3:6] == 0] == 0).all())
+                    self.assertTrue(0 < x[0, :3].max() < 1 and 0 < x[0, 6].min() <= x[0, 6].max() < 1)
+                    top = {"bayer": rawio.RGGB, "xtrans": rawio.XTRANS}[kind]
+                    np.testing.assert_array_equal(x[0, 3:6, : len(top), : len(top)].argmax(0), top)
+
+    def test_only_offered_once_its_file_is_there(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, KLARRAW_DATA=d):
+            self.assertNotIn("klarraw2", [m["id"] for m in models.status()])
+            with self.assertRaisesRegex(server.Refused, "KlarRaw 2"):
+                server.loaded(["klarraw2"])
+            with self.assertRaisesRegex(FileNotFoundError, "klarraw2.onnx"):
+                models.fetch("klarraw2")
+            (models.model_dir() / "klarraw2.onnx").write_bytes(b"x" * 3_000_000)
+            mine = next(m for m in models.status() if m["id"] == "klarraw2")
+            self.assertEqual((mine["ready"], mine["mb"]), (True, 3))
+            server.loaded(["klarraw2"])
+
+    def test_the_device_test_keeps_to_what_the_network_knows(self):
+        x = devices.sample((1, 7, 256, 256))
+        self.assertTrue((x[0, 3:6].sum(0) == 1).all())
+        np.testing.assert_array_equal(devices.structured(x)[:, 3:], x[:, 3:])
+
+
 class Choosing(unittest.TestCase):
     def test_by_iso_and_sensor(self):
         pick = models.pick

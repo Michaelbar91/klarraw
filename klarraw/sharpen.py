@@ -29,7 +29,7 @@ LEVELS = {
 # structure over noise at which sharpening starts and is full, by the noise a model leaves.
 # Fitted on pairs of ISO 12800/51200 and ISO 100 pictures: below, it takes the result away
 # from the sharpened ISO 100 picture; the two ISOs gave the same curve.
-GATE = {"gain": (0.05, 0.35), "greycard": (0.3, 2.0)}
+GATE = {"gain": (0.05, 0.35), "greycard": (0.3, 2.0), "klar": (0.3, 2.0)}
 
 
 def _edges(lum, noise, shape, origin, flipped):

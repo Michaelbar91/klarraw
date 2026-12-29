@@ -28,6 +28,7 @@ FILES = {
     "rawnind.dtmodel": (_NIND, 57700134, "53161dc2ecde1e89228b9a3d58b89141862d0654843cadb46690127fadd357e7"),
     "klarraw1-fein-bayer.onnx": (_KR + "klarraw1-fein-bayer.onnx", 20297153, "6323fcc7bb02f20d80d894eea1a6d4b2ab2b605b2468d490aaf1cdcc88f5cd8c"),
     "klarraw1-ruhig-bayer.onnx": (_KR + "klarraw1-ruhig-bayer.onnx", 117179234, "ff62fc45b0d6599f243cba0d51c24a2686b77b666bc487a94a09e8e5bb76d599"),
+    "klarraw2.onnx": ("", 0, ""),  # not published: whoever has the file lays it into the folder of the models
     "nerve-x2.onnx": (_NERVE + "2x_NERVE_1x3xHxW_fp32_op20.onnx", 7145533, "a499bc54cb9d442a94f63fab201de61c72b32bf88bab6dffffbd5abbb43cb5f7"),
     "nerve-x4.onnx": (_NERVE + "4x_NERVE_1x3xHxW_fp32_op20.onnx", 7228477, "eeecdc430db756f36096b110ee275d860feab6b5c036a7c94e55c82d2d01b616"),
     "mosr-x4.onnx": (_PH + "4xNomos2_hq_mosr/4xNomos2_hq_mosr_fp32.onnx", 17288863, "f31fde6bd0e3475759aa5677d37b43b4e660d75e3629cd096bbc590feb746808"),
@@ -67,6 +68,14 @@ MODELS = {
         "bayer": "klarraw1-ruhig-bayer.onnx",
         "xtrans": "okeinla-linear.onnx",
         "source": "https://github.com/Michaelbar91/klarraw/releases/tag/modelle-1",
+    },
+    "klarraw2": {
+        "name": "KlarRaw 2",
+        "note": "Eigenes Netz, von Grund auf trainiert: ein Modell für jede ISO, für Bayer und X-Trans. Liegt nur als Datei vor",
+        "engine": "klar",
+        "bayer": "klarraw2.onnx",
+        "xtrans": "klarraw2.onnx",
+        "source": "https://github.com/Michaelbar91/klarraw",
     },
     "greycard-balanced": {
         "name": "Greycard Balanced",
@@ -177,10 +186,17 @@ def have(name):
     return p.is_file() and (not size or p.stat().st_size == size)
 
 
+def ready(model):
+    return all(have(f) for f in files_of(model))
+
+
 def status():
+    """What there is to choose from; a model without a download only once its file is here."""
     out = []
     for mid, m in ALL.items():
         fs = files_of(mid)
+        if not ready(mid) and not all(FILES[f][0] for f in fs):
+            continue
         out.append(
             {
                 "id": mid,
@@ -188,8 +204,8 @@ def status():
                 "note": m["note"],
                 "enlarges": mid in UPSCALERS,
                 "source": m["source"],
-                "ready": all(have(f) for f in fs),
-                "mb": round(sum(FILES[f][1] for f in fs) / 1e6),
+                "ready": ready(mid),
+                "mb": round(sum(FILES[f][1] or (model_dir() / f).stat().st_size for f in fs) / 1e6),
             }
         )
     return out
@@ -222,6 +238,8 @@ def _tls():
 def fetch(model, progress=None, stop=lambda: False):
     """Download what `model` lacks, checking size and SHA-256 before anything is kept."""
     todo = [f for f in files_of(model) if not have(f)]
+    if not all(FILES[f][0] for f in todo):
+        raise FileNotFoundError(f"{', '.join(todo)} gibt es nicht zum Laden, die Datei gehört nach {model_dir()}")
     total = sum(FILES[f][1] for f in todo)
     done = 0
     for name in todo:
