@@ -127,7 +127,7 @@ def offsets(frame):
     return tuple(round(v, 3) for v in out)
 
 
-ENOUGH, SPREAD = 80, 0.4  # tiles, and pixels they may scatter about the fit
+ENOUGH, SPREAD = 80, 0.33  # tiles, and pixels they may scatter about the fit
 
 
 def fringes(frame, clean=None):

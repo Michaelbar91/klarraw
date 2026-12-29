@@ -32,12 +32,11 @@ class Lens:
     gain: np.ndarray  # 513
     shape: tuple
     shift: tuple = (0.0, 0.0, 0.0, 0.0)  # red (y, x) and blue (y, x) as a whole, in pixels
-    fine: bool = False  # the finest detail of red and blue lies apart as well, not only the coarse
 
     def sized(self, shape):
         """The same for a reduced copy of the picture."""
         k = shape[0] / self.shape[0]
-        return Lens(self.warp, self.gain, tuple(shape), tuple(k * v for v in self.shift), self.fine)
+        return Lens(self.warp, self.gain, tuple(shape), tuple(k * v for v in self.shift))
 
     def source(self, region):
         """The part (y, x, h, w) of the raw picture that `region` of the corrected one needs."""
@@ -70,7 +69,7 @@ class Lens:
             src = img[a : a + n]
             soft = None
             if colour or dark:
-                soft = np.stack([src[..., c] if self.fine and c != 1 else native.smooth(src[..., c], COARSE) for c in range(3)], 2)
+                soft = np.stack([native.smooth(src[..., c], COARSE) for c in range(3)], 2)
             out[i : i + STRIP] = native.lens(
                 src, (start[0] + a, start[1]), part, self.shape, self.warp, self.gain, soft, dark,
                 native.near_white(src) if colour else None, wb, self.shift,
@@ -168,19 +167,23 @@ def with_shift(fix, frame, shape):
     return replace(fix, shift=tuple(WHOLE * v for v in frame.shift))
 
 
-def with_fringes(fix, found, shape):
-    """`fix` (or None) for KlarRaw 2, which leaves red and blue nearly where the lens put them:
-    `found` is texture.fringes. A colour the picture does not tell about keeps the camera's data."""
-    fix = fix or Lens(np.ones((3, len(RADIUS))), np.ones(len(RADIUS)), tuple(shape))
-    warp, shift, half = fix.warp.copy(), [0.0] * 4, np.hypot(*shape) / 2
+def fringes(fix, found, shape):
+    """Where red and blue lie in what KlarRaw 2 made of a picture of `shape`: that network leaves
+    them nearly where the lens put them. `found` is texture.fringes; for a colour the picture does
+    not tell about, the camera's data `fix` stand in. -> (tilt, shift) for native.align, or None."""
+    tilt, shift, half = np.zeros((2, len(RADIUS))), np.zeros(4), np.hypot(*shape) / 2
     for i, c in enumerate((0, 2)):
-        if found[i] is None:
-            warp[c] = warp[1] + (warp[c] - warp[1]) * KEPT / FRINGE
-            continue
-        y, x, k, m, far = found[i]
-        r = np.minimum(RADIUS * warp[1], far)
-        warp[c] = warp[1] * (1 + (k + m * r * r) / half)
-        shift[2 * i : 2 * i + 2] = y, x
-    if np.abs(warp - warp[1]).max() * half < 0.1 and max(map(abs, shift)) < 0.05 and np.abs(warp[1] - 1).max() < 1e-5 and np.abs(fix.gain - 1).max() < 1e-3:
+        if found[i] is not None:
+            y, x, k, m, far = found[i]
+            tilt[i] = (k + m * np.minimum(RADIUS, far) ** 2) / half
+            shift[2 * i : 2 * i + 2] = y, x
+        elif fix:
+            tilt[i] = np.interp(RADIUS, RADIUS * fix.warp[1], fix.warp[c] / fix.warp[1] - 1) * KEPT / FRINGE
+    return (tilt, shift) if np.abs(tilt).max() * half > 0.1 or np.abs(shift).max() > 0.05 else None
+
+
+def plain(fix):
+    """`fix` without its colours, once `fringes` has dealt with them."""
+    if fix is None or np.abs(fix.warp[1] - 1).max() < 1e-5 and np.abs(fix.gain - 1).max() < 1e-3:
         return None
-    return replace(fix, warp=warp, shift=tuple(shift), fine=True)
+    return replace(fix, warp=np.stack([fix.warp[1]] * 3), shift=(0.0,) * 4)

@@ -165,9 +165,10 @@ def keep_highlights(clean, noisy):
     return clean
 
 
-def denoise(frame, settings, region=None, progress=None, stop=lambda: False, clean=None):
+def denoise(frame, settings, region=None, progress=None, stop=lambda: False, clean=None, apart=None):
     """Denoised and sharpened -> (camera RGB of the region, model id, luma strength). `clean`:
-    what the network has made of the frame already."""
+    what the network has made of the frame already; `apart`: lens.fringes, how far red and blue
+    lie off green. They are put right before sharpening, which would tie a fringe to the edge."""
     mid = models.pick(settings.model, frame.kind, frame.iso)
     engine = models.MODELS[mid]["engine"]
     if clean is None:
@@ -183,6 +184,8 @@ def denoise(frame, settings, region=None, progress=None, stop=lambda: False, cle
         if bright:
             clean = keep_highlights(clean, noisy)
         noise = noisy - clean
+    if apart:
+        clean = native.align(clean, (y, x), frame.shape, *apart, native.near_white(clean), frame.wb)
     if stop():
         raise engines.Stopped
     # the picture is sharpened, what is given back of the noise is not
@@ -202,24 +205,25 @@ def develop(frame, settings, view=None, original=False, progress=None, stop=lamb
     """The finished picture, or its cut-out `view` (y, x, h, w within the crop); `original`:
     the same without denoising -> (camera RGB, model id, luma strength)."""
     y0, x0, h, w = frame.crop
-    full = view is None
+    full, mid = view is None, models.pick(settings.model, frame.kind, frame.iso)
+    apart = None
     if not settings.lens:
         fix = None
-    elif original or models.MODELS[models.pick(settings.model, frame.kind, frame.iso)]["engine"] != "klar":
+    elif original or models.MODELS[mid]["engine"] != "klar":
         fix = lens.with_shift(frame.lens, frame, frame.crop[2:])
     else:  # a cut-out has to do with the raw data, which tell less than the denoised picture
         if full and clean is None:
-            clean = engines.run(frame, models.pick(settings.model, frame.kind, frame.iso), None, settings.threads, progress, stop, settings.device)
+            clean = engines.run(frame, mid, None, settings.threads, progress, stop, settings.device)
         if full or frame.fringes is None:
             frame.fringes = texture.fringes(frame, clean if full else None)
-        fix = lens.with_fringes(frame.lens, frame.fringes, frame.crop[2:])
+        apart, fix = lens.fringes(frame.lens, frame.fringes, frame.shape), lens.plain(frame.lens)
     view = (0, 0, h, w) if full else view
     y, x, sh, sw = fix.source(view) if fix else view
     region = None if full else (y0 + y, x0 + x, sh, sw)
     if original:
         rgb, mid, luma = frame.demosaic(True)[y0 + y : y0 + y + sh, x0 + x : x0 + x + sw], None, 0
     else:
-        rgb, mid, luma = denoise(frame, settings, region, progress, stop, clean)
+        rgb, mid, luma = denoise(frame, settings, region, progress, stop, clean, apart)
         if full:
             rgb = rgb[y0 + y : y0 + y + sh, x0 + x : x0 + x + sw]
     return fix.apply(rgb, (y, x), view, darkest(frame), frame.wb) if fix else rgb, mid, luma

@@ -867,22 +867,41 @@ class Fringes(unittest.TestCase):
         for got, (sy, sx, k, m) in zip(found, self.true):
             self.assertLess(np.hypot(got[0] - sy, got[1] - sx), 0.12)
             self.assertAlmostEqual(0.7 * (got[2] + got[3] * 0.49), 0.7 * (k + m * 0.49), delta=0.2)
-        fix = lens.with_fringes(None, found, self.frame.shape)
-        good = fix.apply(self.picture, (0, 0), (0, 0, *self.frame.shape), 0.0, np.ones(3))
+        apart = lens.fringes(None, found, self.frame.shape)
+        good = sharpen.native.align(self.picture, (0, 0), self.frame.shape, *apart, None, np.ones(3))
+        np.testing.assert_array_equal(good[..., 1], self.picture[..., 1])
+        # a part of the picture comes out the same
+        part = sharpen.native.align(self.picture[300:700, 1100:1600], (300, 1100), self.frame.shape, *apart, None, np.ones(3))
+        np.testing.assert_allclose(part[20:-20, 20:-20], good[320:680, 1120:1580], atol=5e-4)
         off = [np.abs(v[30:-30, 30:-30, 0] - v[30:-30, 30:-30, 1]).mean() for v in (self.picture, good)]
         self.assertLess(off[1], 0.45 * off[0])
 
     def test_nothing_known_nothing_done(self):
         flat = np.full((1500, 2000, 3), 0.3, np.float32)
         self.assertEqual(texture.fringes(self.frame, flat), (None, None))
-        self.assertIsNone(lens.with_fringes(None, (None, None), (1500, 2000)))
+        self.assertIsNone(lens.fringes(None, (None, None), (1500, 2000)))
+        self.assertIsNone(lens.plain(None))
 
     def test_the_cameras_data_stand_in(self):
         warp = np.ones((3, 513))
         warp[0] += 0.0005 * lens.FRINGE
-        fix = lens.with_fringes(lens.Lens(warp, np.ones(513), (1500, 2000)), (None, (0.0, 0.0, 0.0, 0.0, 0.9)), (1500, 2000))
-        self.assertAlmostEqual(fix.warp[0, 200], 1 + 0.0005 * lens.KEPT, places=6)
-        self.assertEqual(fix.warp[2, 200], 1)
+        fix = lens.Lens(warp, np.ones(513), (1500, 2000))
+        tilt, shift = lens.fringes(fix, (None, (0.0, 0.0, 0.0, 0.0, 0.9)), (1500, 2000))
+        np.testing.assert_allclose(tilt[0], 0.0005 * lens.KEPT, rtol=1e-6)
+        self.assertFalse(tilt[1].any() or shift.any())
+        self.assertIsNone(lens.plain(fix))  # nothing but colour in it
+        bent = lens.Lens(1.01 * warp, np.ones(513), (1500, 2000))
+        np.testing.assert_array_equal(lens.plain(bent).warp, 1.01 * np.ones((3, 513)))
+
+    def test_no_fringe_comes_back_with_the_sharpening(self):
+        rng = np.random.default_rng(6)
+        f = SimpleNamespace(**vars(self.frame), wb=np.ones(3), kind_=0, iso=100, crop=(0, 0, 1500, 2000), lens=None, fringes=None,
+                            shift=(0.0,) * 4, blur=(0.8, 0.9, 9, True), x=self.picture[..., 1])  # fmt: skip
+        f.demosaic = lambda _: self.picture + rng.normal(0, 1e-4, self.picture.shape).astype(np.float32)
+        st = pipeline.Settings.of({"model": "klarraw2", "sharpen": "standard"})
+        got = pipeline.develop(f, st, clean=self.picture.copy())[0]
+        off = [np.abs(v[30:-30, 30:-30, 0] - v[30:-30, 30:-30, 1]).mean() / v[..., 1].std() for v in (self.picture, got)]
+        self.assertLess(off[1], 0.45 * off[0])
 
 
 class DarkLines(unittest.TestCase):

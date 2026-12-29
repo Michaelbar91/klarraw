@@ -430,6 +430,57 @@ static float bilinear(const float *in, int h, int w, float y, float x, int c) {
     return (1 - fy) * (a[0] + fx * (a[3] - a[0])) + fy * (b[0] + fx * (b[3] - b[0]));
 }
 
+/* Lays red and blue onto green, rows r0 to r1 of an h x w picture that starts at (oy, ox) of an
+ * fh x fw one. Red belonging to a point lies `shift` (y, x) and, measured from the centre, the share
+ * tilt[radius] further on; blue likewise with the second half of both. `near`, wr, wb: as below. */
+API int klar_align(const float *in, float *out, int h, int w, int oy, int ox, int fh, int fw, const float *tilt,
+                   const float *shift, const float *near, float wr, float wb, int r0, int r1) {
+    const float cy = (fh - 1) * 0.5f, cx = (fw - 1) * 0.5f, R = hypotf(fh * 0.5f, fw * 0.5f);
+    enum { FINE = 1024 };
+    float (*K)[6] = malloc(sizeof(float[6]) * (FINE + 1));
+    if (!K) return -1;
+    for (int i = 0; i <= FINE; i++) lanczos((float)i / FINE, K[i]);
+    for (int y = r0; y < r1; y++)
+        for (int x = 0; x < w; x++) {
+            const float *a = in + ((size_t)y * w + x) * 3, dy = oy + y - cy, dx = ox + x - cx;
+            float *o = out + ((size_t)y * w + x) * 3, r = sqrtf(dy * dy + dx * dx) / R * LUT;
+            if (r > LUT - 0.001f) r = LUT - 0.001f;
+            const int q = (int)r;
+            o[1] = a[1];
+            for (int n = 0; n < 2; n++) {
+                const float *t = tilt + n * (LUT + 1), s = t[q] + (r - q) * (t[q + 1] - t[q]);
+                const int c = 2 * n;
+                float sy = y + dy * s + shift[c], sx = x + dx * s + shift[c + 1];
+                sy = sy < 0 ? 0 : sy > h - 1 ? h - 1 : sy;
+                sx = sx < 0 ? 0 : sx > w - 1 ? w - 1 : sx;
+                const int py = (int)sy, px = (int)sx;
+                const float *ky = K[(int)((sy - py) * FINE + 0.5f)], *kx = K[(int)((sx - px) * FINE + 0.5f)];
+                float v = 0, lo = 1e9f, hi = -1e9f;
+                for (int j = 0; j < 6; j++) {
+                    const int b = py + j - 2;
+                    const float *row = in + (size_t)(b < 0 ? 0 : b >= h ? h - 1 : b) * w * 3 + c;
+                    float u = 0;
+                    for (int i = 0; i < 6; i++) {
+                        const int e = px + i - 2;
+                        const float g = row[3 * (e < 0 ? 0 : e >= w ? w - 1 : e)];
+                        u += kx[i] * g;
+                        if (i > 0 && i < 5 && j > 0 && j < 5) lo = g < lo ? g : lo, hi = g > hi ? g : hi;
+                    }
+                    v += ky[j] * u;
+                }
+                v = v < lo ? lo : v > hi ? hi : v;
+                const float white = near ? near[(size_t)y * w + x] : 0;
+                if (white > 0) {
+                    const float d = v - a[c], grey = 0.5f * (a[1] / (n ? wb : wr) - a[c]);
+                    v += white * ((grey * d <= 0 ? 0 : fabsf(d) < fabsf(grey) ? d : grey) - d);
+                }
+                o[c] = v;
+            }
+        }
+    free(K);
+    return 0;
+}
+
 /* Corrects RGB: point (y, x) of the h x w cut-out at (oy, ox) of an fh x fw picture comes from
  * its radius times warp[1][radius]. `in` is ih x iw and starts at (iy, ix) of that picture.
  * Red and blue lie elsewhere, at warp[0] and warp[2], but only their coarse part `soft`: fine

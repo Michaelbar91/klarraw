@@ -216,6 +216,23 @@ def near_white(rgb):
     return np.minimum(smooth(-least(least(-clip, 6, 0), 6, 1), 1.0) * 2, 1)
 
 
+def align(img, start, shape, tilt, shift, near, wb):
+    """Red and blue of `img`, which begins at `start` of a picture of `shape`, laid onto green."""
+    h, w = img.shape[:2]
+    img, out = np.ascontiguousarray(img, np.float32), np.empty((h, w, 3), np.float32)
+    tilt, shift = np.ascontiguousarray(tilt, np.float32), np.asarray(shift, np.float32)
+
+    def work(r):
+        if _lib.klar_align(
+            _p(img, C.c_float), _p(out, C.c_float), h, w, *map(int, start), *map(int, shape), _p(tilt, C.c_float),
+            _p(shift, C.c_float), None if near is None else _p(near, C.c_float), C.c_float(wb[0] / wb[1]), C.c_float(wb[2] / wb[1]), *r,
+        ):  # fmt: skip
+            raise MemoryError
+
+    _strips(work, h)
+    return out
+
+
 def lens(img, start, region, shape, warp, gain, soft, dark, near=None, wb=(1, 1, 1), shift=(0, 0, 0, 0)):
     """The cut-out `region` (y, x, h, w) of a corrected picture of `shape`; `img` is the part of
     the uncorrected one that begins at `start`, `soft` its coarse part or None."""
