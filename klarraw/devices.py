@@ -80,8 +80,8 @@ def structured(x):
     squares = np.where((y // 64 + k // 64) % 2, 1.0, 0.5)
     stripes = np.where((y > h // 2) & (k // 8 % 2 == 1), 0.7, 1.0)
     out = (x * (slope * squares * stripes)).astype(np.float32)
-    if x.shape[1] == 7:  # only its first planes are brightness
-        out[:, 3:] = x[:, 3:]
+    if x.shape[1] == 7:  # only its first planes are brightness, and 1 is white
+        out[:, :3], out[:, 3:] = np.minimum(out[:, :3], 1), x[:, 3:]
     return out
 
 
@@ -171,7 +171,9 @@ class Session:
         device = "npu" if self.device == "max" else self.device
         doing = f"Modell wird für die {NAMES[device]} vorbereitet, beim ersten Mal kann das eine Weile dauern"
         try:
-            test = structured(x if self.probe is None else self.probe)
+            probe = x if self.probe is None else self.probe
+            # KlarRaw 2 adds next to nothing to a black tile: any rounding would look like a fault
+            test = structured(sample(x.shape) if x.shape[1] == 7 else probe)
             want = self._on_cpu(test)
             if self.device != "max":
                 self._cpu = {}  # not needed again

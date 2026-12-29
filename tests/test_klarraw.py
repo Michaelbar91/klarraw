@@ -863,6 +863,9 @@ class OwnNetwork(unittest.TestCase):
                 f, seen = self.frame(kind, light), []
 
                 class Net:
+                    def get_inputs(self):
+                        return [SimpleNamespace(name="klar")]
+
                     def run(self, _, feed):
                         seen.append(feed["klar"])
                         return [np.zeros((1, 3, *feed["klar"].shape[2:]), np.float32)]
@@ -880,6 +883,20 @@ class OwnNetwork(unittest.TestCase):
                     top = {"bayer": rawio.RGGB, "xtrans": rawio.XTRANS}[kind]
                     np.testing.assert_array_equal(x[0, 3:6, : len(top), : len(top)].argmax(0), top)
 
+    def test_noise_below_black(self):
+        """Cut at black, the noise there averages to more than it is; kept, it comes out even."""
+        f = self.frame("bayer", np.zeros((700, 900, 3), np.float32))
+        f.x = np.random.default_rng(1).normal(0, 0.002, f.shape).astype(np.float32)
+        f.a, f.b = np.full(3, 1e-6), np.full(3, 4e-6)
+        for name, low, high in (("klar", 0.0005, 0.0015), ("klar_roh", -0.0001, 0.0001)):
+            net = mock.Mock()
+            net.get_inputs.return_value = [SimpleNamespace(name=name)]
+            net.run = lambda _, feed: [np.zeros((1, 3, *feed[name].shape[2:]), np.float32)]
+            del net.stream
+            with mock.patch.object(engines, "_Drift", lambda v: lambda t: np.float32(0)):
+                got = engines._klar(f, net, (0, 0, 700, 900), lambda *a: None, lambda: False).mean()
+            self.assertTrue(low < got < high, (name, got))
+
     def test_only_offered_once_its_file_is_there(self):
         with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, KLARRAW_DATA=d):
             self.assertNotIn("klarraw2", [m["id"] for m in models.status()])
@@ -895,7 +912,9 @@ class OwnNetwork(unittest.TestCase):
     def test_the_device_test_keeps_to_what_the_network_knows(self):
         x = devices.sample((1, 7, 256, 256))
         self.assertTrue((x[0, 3:6].sum(0) == 1).all())
-        np.testing.assert_array_equal(devices.structured(x)[:, 3:], x[:, 3:])
+        got = devices.structured(np.where(np.arange(7)[:, None, None] < 3, 5 * x, x))
+        np.testing.assert_array_equal(got[:, 3:], x[:, 3:])
+        self.assertEqual(got[:, :3].max(), 1)
 
 
 class Choosing(unittest.TestCase):

@@ -145,6 +145,7 @@ def _greycard_bayer(f, s, region, progress, stop):
     tile = 1024 if region[2:] == f.shape else 512
 
     def prepare(win):
+        win = np.maximum(win, 0.0)  # nothing below black: the network was trained on samples cut there
         packed = np.empty((1, 4, win.shape[0] // 2, win.shape[1] // 2), np.float32)
         for p, (c, y, x) in enumerate(((0, 0, 0), (1, 0, 1), (1, 1, 0), (2, 1, 1))):
             packed[0, p] = vst[c].forward(win[y::2, x::2])
@@ -163,6 +164,7 @@ def _greycard_xtrans(f, s, region, progress, stop):
     tile = 1008 if region[2:] == f.shape else 528
 
     def prepare(win):
+        win = np.maximum(win, 0.0)  # as above
         out = np.empty_like(win)
         for y in range(6):
             for x in range(6):
@@ -193,7 +195,10 @@ def _spread(a):
 
 def _klar(f, s, region, progress, stop):
     """In: the stabilised mosaic, one plane per colour, 1 = white; which colour a pixel measures;
-    how strong the noise is. Out: what a coarse guess at the colours (_spread) lacks."""
+    how strong the noise is. Out: what a coarse guess at the colours (_spread) lacks. A network
+    whose input is called "klar_roh" was trained on samples with the noise below black."""
+    name = s.get_inputs()[0].name
+    least = -np.inf if name == "klar_roh" else 0.0
     period = f.cfa.shape[0]
     whole = region[2:] == f.shape
     tile = (1024 if whole else 512) if period == 2 else (1008 if whole else 528)
@@ -209,10 +214,11 @@ def _klar(f, s, region, progress, stop):
     strong = ((np.log2(1 / white) + 10) / 10 * mask).sum(0, keepdims=True)
 
     def stable(win):
+        win = np.maximum(win, least)
         return np.stack([vst[c].forward(win) for c in range(3)]) / white * mask
 
     def prepare(win):
-        return {"klar": np.concatenate([stable(win), mask, strong])[None]}
+        return {name: np.concatenate([stable(win), mask, strong])[None]}
 
     def finish(win, rgb):
         rgb = (rgb + _spread(stable(win)) * share) * white
@@ -241,15 +247,14 @@ def _tiles(f, s, region, progress, stop, tile, period, fold, prepare, finish):
                 iy = fold(oy - MARGIN + np.arange(side), 0)
                 ix = fold(ox - MARGIN + np.arange(side), 1)
                 raw = f.x[np.ix_(iy, ix)]
-                # nothing below black: the networks were trained on samples cut there
-                yield (oy, ox, raw), prepare(np.maximum(raw, 0.0))
+                yield (oy, ox, raw), prepare(raw)
 
     for done, ((oy, ox, raw), rgb) in enumerate(_each(s, jobs()), 1):
         rgb = rgb[0]
         if not np.isfinite(rgb).all():
             raise RuntimeError("Das Modell lieferte ungültige Werte")
         # that cut, and heavy noise, tint the dark areas
-        v = finish(np.maximum(raw, 0.0), rgb)
+        v = finish(raw, rgb)
         drift = _Drift(v)
         a0, a1 = max(oy, y0), min(oy + tile, y0 + h)
         b0, b1 = max(ox, x0), min(ox + tile, x0 + w)
