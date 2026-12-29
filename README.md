@@ -77,7 +77,8 @@ Ziehen in einem Bild verschiebt alle gemeinsam.
   die Sony- und Fujifilm-Kameras zum Objektiv ins RAW schreiben. Fehlen sie (alte Kameras, manuelle
   Objektive), bleibt das Bild geometrisch unverändert. Liegen Rot und Blau als Ganzes neben Grün, was
   diese Daten nicht kennen, misst KlarRaw das im Bild und richtet sie aus (nicht bei X-Trans und nur,
-  wenn das Bild es deutlich zeigt). Im RAW-Konverter dann kein Objektivprofil
+  wenn das Bild es deutlich zeigt). Mit KlarRaw 2 misst es den Versatz beider Farben am entrauschten Bild,
+  auch den, der zum Rand hin wächst, und gleicht ihn ganz aus. Im RAW-Konverter dann kein Objektivprofil
   zusätzlich anwenden, sonst wird doppelt korrigiert.
 - Das Ergebnis zeigt bei Sony und Fujifilm immer den ganzen Sensor, auch wenn die Kamera auf 16:9 stand.
 - **Hotpixel entfernen**: ersetzt einzelne defekte Bildpunkte vor dem Entrauschen.
