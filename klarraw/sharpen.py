@@ -17,6 +17,7 @@ SOFTEST = 1.25
 # blur beyond the lens's own (sigma) at which a place counts as out of focus: sharpening fades out
 DEFOCUS = (0.4, 1.8)
 OVERSHOOT = 0.25  # beyond the 3x3 surroundings, as a share of their range
+FOOT = 0.15  # a dark line: this share brighter on both sides
 # blur that stays after sharpening (sigma in pixels), how much of the sharpening is applied, and
 # how much of the denoiser's leavings returns where there is texture: they hold real detail too
 LEVELS = {
@@ -206,6 +207,24 @@ def _areas(texture, lum, noise, share):
     return out
 
 
+def _feet(lum, new, low, y0):
+    """A dark hair may get darker than all around it. The foot of an edge may not: under a bright
+    bar that would draw a black line. `low`: the darkest of 3 x 3 pixels, for the rows from y0."""
+    h, w = lum.shape
+    y, x = np.nonzero(new[y0 : y0 + 256] < low)
+    if not len(y):
+        return
+    floor, y = low[y, x], y + y0
+    sides = np.zeros(len(y), np.float32)
+    for n in (1, 2):
+        for dy, dx in ((0, n), (n, 0), (n, n), (n, -n)):
+            one = lum[np.clip(y + dy, 0, h - 1), np.clip(x + dx, 0, w - 1)]
+            other = lum[np.clip(y - dy, 0, h - 1), np.clip(x - dx, 0, w - 1)]
+            sides = np.maximum(sides, np.minimum(one, other))
+    line = np.clip((sides / lum[y, x] - 1) / FOOT, 0, 1)
+    new[y, x] += (1 - line) * (floor - new[y, x])
+
+
 def apply(frame, rgb, region, level, engine):
     """Sharpen camera RGB of `region` in place: Richardson-Lucy deconvolution of the luma in
     linear light, stronger towards the corners, held back where only noise is left.
@@ -233,9 +252,10 @@ def apply(frame, rgb, region, level, engine):
     for y in range(0, h, 256):
         s, a = np.s_[y : y + 256], max(y - 16, 0)
         near = native.near_white(rgb[a : y + 272])
+        low = native.least(native.least(lum[a : y + 272], 1, 0), 1, 1)[y - a :][:256]
         if near is not None:
-            low = native.least(native.least(lum[a : y + 272], 1, 0), 1, 1)[y - a :][:256]
             new[s] += near[y - a :][:256] * np.maximum(low - new[s], 0)
+        _feet(lum, new, low, y)
         keep = np.clip((0.97 - rgb[s].max(2)) / 0.07, 0, 1)
         f = np.clip(new[s] / lum[s], 0.25, 4)
         rgb[s] *= (1 + keep * (f - 1))[..., None]

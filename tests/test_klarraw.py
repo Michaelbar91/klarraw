@@ -842,6 +842,20 @@ class Running(unittest.TestCase):
 
 
 
+class DarkLines(unittest.TestCase):
+    def test_none_beside_a_bright_bar_but_dark_hairs_gain(self):
+        yy, xx = np.mgrid[:512, :512].astype(np.float32)
+        bar = np.where(np.abs(yy - 100 - 0.4 * (xx - 250)) < 2.7, 0.7, 0.01).astype(np.float32)
+        hair = np.where(np.abs(yy - 400 + 0.3 * (xx - 250)) < 0.8, 0.03, 0.25).astype(np.float32)
+        img = np.where(yy > 330, sharpen.native.smooth(hair, 0.7), sharpen.native.smooth(bar, 0.9))
+        got = np.repeat(img[..., None], 3, 2)
+        f = SimpleNamespace(blur=(0.8, 0.9, 9, True), shape=img.shape, wb=np.ones(3), a=np.full(3, 1e-5), b=np.full(3, 1e-7))
+        sharpen.apply(f, got, (0, 0, 512, 512), "standard", "klar")
+        self.assertGreater(got[20:300, 20:490].min(), 0.0095)
+        self.assertGreater(got[90:110, 250].max(), img[90:110, 250].max())
+        self.assertLess(got[395:405, 250].min(), 0.7 * img[395:405, 250].min())
+
+
 class OwnNetwork(unittest.TestCase):
     """KlarRaw 2: what goes into the network and comes out, and that it is only there as a file."""
 
