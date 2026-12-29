@@ -842,6 +842,49 @@ class Running(unittest.TestCase):
 
 
 
+class Fringes(unittest.TestCase):
+    """KlarRaw 2: red and blue are laid onto green as the denoised picture shows them."""
+
+    def setUp(self):
+        rng = np.random.default_rng(5)
+        h, w = 1500, 2000
+        base = sharpen.native.smooth(rng.normal(0, 1, (h, w)).astype(np.float32), 1.3)
+        self.grey = np.clip(0.25 + 0.35 * base, 0.02, 0.8).astype(np.float32)
+        self.true = (0.4, -0.3, 1.1, 0.5), (-0.2, 0.6, -0.9, -0.4)
+        half = np.hypot(h, w) / 2
+        yy, xx = np.mgrid[:h, :w].astype(np.float32)
+        y, x = (yy - h / 2) / half, (xx - w / 2) / half
+        r2 = y * y + x * x
+        self.picture = np.repeat(self.grey[..., None], 3, 2)
+        gy, gx = np.gradient(self.grey)
+        for c, (sy, sx, k, m) in zip((0, 2), self.true):  # moved outwards by so much, to first order
+            dy, dx = sy + y * (k + m * r2), sx + x * (k + m * r2)
+            self.picture[..., c] = self.grey - dy * gy - dx * gx
+        self.frame = SimpleNamespace(shape=(h, w), kind="bayer", a=np.full(3, 1e-6), b=np.full(3, 1e-8))
+
+    def test_found_and_taken_back(self):
+        found = texture.fringes(self.frame, self.picture)
+        for got, (sy, sx, k, m) in zip(found, self.true):
+            self.assertLess(np.hypot(got[0] - sy, got[1] - sx), 0.12)
+            self.assertAlmostEqual(0.7 * (got[2] + got[3] * 0.49), 0.7 * (k + m * 0.49), delta=0.2)
+        fix = lens.with_fringes(None, found, self.frame.shape)
+        good = fix.apply(self.picture, (0, 0), (0, 0, *self.frame.shape), 0.0, np.ones(3))
+        off = [np.abs(v[30:-30, 30:-30, 0] - v[30:-30, 30:-30, 1]).mean() for v in (self.picture, good)]
+        self.assertLess(off[1], 0.45 * off[0])
+
+    def test_nothing_known_nothing_done(self):
+        flat = np.full((1500, 2000, 3), 0.3, np.float32)
+        self.assertEqual(texture.fringes(self.frame, flat), (None, None))
+        self.assertIsNone(lens.with_fringes(None, (None, None), (1500, 2000)))
+
+    def test_the_cameras_data_stand_in(self):
+        warp = np.ones((3, 513))
+        warp[0] += 0.0005 * lens.FRINGE
+        fix = lens.with_fringes(lens.Lens(warp, np.ones(513), (1500, 2000)), (None, (0.0, 0.0, 0.0, 0.0, 0.9)), (1500, 2000))
+        self.assertAlmostEqual(fix.warp[0, 200], 1 + 0.0005 * lens.KEPT, places=6)
+        self.assertEqual(fix.warp[2, 200], 1)
+
+
 class DarkLines(unittest.TestCase):
     def test_none_beside_a_bright_bar_but_dark_hairs_gain(self):
         yy, xx = np.mgrid[:512, :512].astype(np.float32)

@@ -61,24 +61,19 @@ def _peak(g, c):
     return y - (dy * xx - dx * xy) / det, x - (dx * yy - dy * xy) / det
 
 
-def offsets(frame):
-    """How far red (y, x) and blue (y, x) lie off green as a whole, in pixels. All zero where it
-    is too little to matter or the picture does not show it clearly."""
-    if frame.kind != "bayer" or min(frame.shape) < 4 * SIDE:
-        return NOTHING
-    g, r, at_r, b, at_b = _planes(frame)
+def _tiles(planes, a, floor, step):
+    """Where red and blue lie against green in the richest tiles -> rows of the tile's place (y, x,
+    from the centre, 1 = corner), red (y, x), blue (y, x) in pixels; NaN where it cannot be told."""
+    g, r, at_r, b, at_b = planes
     h, w = g.shape
     m, n = 8, SIDE + 16
-    where = [(y, x) for y in range(0, h - n, SIDE) for x in range(0, w - n, SIDE)]
-    a, floor = float(frame.a[1]), float(frame.b[1])
+    where = [(y, x) for y in range(0, h - n, step) for x in range(0, w - n, step)]
 
     def rich(p):
         t = g[p[0] : p[0] + n : 2, p[1] : p[1] + n : 2]
         level = max(float(t.mean()), 1e-4)
         d = float(np.diff(t, axis=0).var() + np.diff(t, axis=1).var())
         return d / (a * level + floor + 1e-9) if t.max() < 0.9 else 0
-
-    best = sorted(((rich(p), p) for p in where), reverse=True)[:MOST]
 
     def tile(p):
         s = np.s_[p[0] : p[0] + n, p[1] : p[1] + n]
@@ -87,32 +82,78 @@ def offsets(frame):
         v = [native.smooth(np.sqrt(np.maximum(c[s], 0) + 1e-4), 0.7) for c in (g, r, b)]
         v = [c - native.smooth(native.smooth(c, 4.0), 4.0) for c in v]
         o = _peak(v[0], v[1]), _peak(v[0], v[2])
-        if None in o:
+        if o == (None, None):
             return None
         y, x = (2 * (p[0] + m + SIDE / 2) - h) / np.hypot(h, w), (2 * (p[1] + m + SIDE / 2) - w) / np.hypot(h, w)
-        return (y, x, *(2 * o[0][i] + at_r[i] for i in (0, 1)), *(2 * o[1][i] + at_b[i] for i in (0, 1)))
+        off = [2 * o[c][i] + at[i] if o[c] else np.nan for c, at in enumerate((at_r, at_b)) for i in (0, 1)]
+        return (y, x, *off)
 
     with ThreadPoolExecutor(native.cores()) as pool:
+        best = sorted(zip(pool.map(rich, where), where), reverse=True)[:MOST]
         t = [v for v in pool.map(tile, [p for s, p in best if s > 0]) if v]
-    if len(t) < 40:
-        return NOTHING
-    t = np.array(t)
-    y, x, one, no = t[:, 0], t[:, 1], np.ones(len(t)), np.zeros(len(t))
-    r2 = y * y + x * x
-    # as a whole, and along the radius, which the camera's own data take care of
+    return np.array(t).reshape(-1, 6)
+
+
+def _fit(y, x, dy, dx):
+    """The offsets as a whole and along the radius -> ((y, x, k, m): the offset at a place p, r
+    from the centre, is (y, x) + p * (k + m * r^2)), median of what is left)."""
+    one, no, r2 = np.ones(len(y)), np.zeros(len(y)), y * y + x * x
     m = np.block([[one[:, None], no[:, None], y[:, None], (y * r2)[:, None]],
                   [no[:, None], one[:, None], x[:, None], (x * r2)[:, None]]])  # fmt: skip
+    d, k = np.concatenate([dy, dx]), np.ones(2 * len(y))
+    for _ in range(15):
+        s = np.linalg.lstsq(m * k[:, None], d * k, rcond=None)[0]
+        rest = np.abs(d - m @ s)
+        k = 1 / np.sqrt(1 + (rest / (1.5 * np.median(rest) + 1e-6)) ** 2)
+    return s, float(np.median(rest))
+
+
+def offsets(frame):
+    """How far red (y, x) and blue (y, x) lie off green as a whole, in pixels. All zero where it
+    is too little to matter or the picture does not show it clearly."""
+    if frame.kind != "bayer" or min(frame.shape) < 4 * SIDE:
+        return NOTHING
+    t = _tiles(_planes(frame), float(frame.a[1]), float(frame.b[1]), SIDE)
+    t = t[np.isfinite(t).all(1)]
+    if len(t) < 40:
+        return NOTHING
     out = []
     for c in (2, 4):
-        d, k = np.concatenate([t[:, c], t[:, c + 1]]), np.ones(2 * len(t))
-        for _ in range(15):
-            s = np.linalg.lstsq(m * k[:, None], d * k, rcond=None)[0]
-            rest = np.abs(d - m @ s)
-            k = 1 / np.sqrt(1 + (rest / (1.5 * np.median(rest) + 1e-6)) ** 2)
+        # what grows along the radius is left to the camera's own data
+        s, rest = _fit(t[:, 0], t[:, 1], t[:, c], t[:, c + 1])
         size = float(np.hypot(*s[:2]))
-        sure = size > 6 * 1.5 * np.median(rest) / len(t) ** 0.5
+        sure = size > 6 * 1.5 * rest / len(t) ** 0.5
         out += [float(s[0]), float(s[1])] if sure and LEAST < size < FARTHEST else [0.0, 0.0]
     return tuple(round(v, 3) for v in out)
+
+
+ENOUGH, SPREAD = 80, 0.4  # tiles, and pixels they may scatter about the fit
+
+
+def fringes(frame, clean=None):
+    """Where red and blue lie against green, from the denoised picture `clean` or else from the
+    raw data -> for each of the two (y, x, k, m) as in _fit and the radius it is known to, or None."""
+    if min(frame.shape) < 4 * SIDE or clean is None and frame.kind != "bayer":
+        return None, None
+    if clean is None:
+        t = _tiles(_planes(frame), float(frame.a[1]), float(frame.b[1]), SIDE // 2)
+    else:
+        h, w = (n // 2 * 2 for n in clean.shape[:2])
+        c = [(clean[:h:2, :w:2, i] + clean[1:h:2, :w:2, i] + clean[:h:2, 1:w:2, i] + clean[1:h:2, 1:w:2, i]) / 4 for i in (1, 0, 2)]
+        here = (0.0, 0.0)
+        t = _tiles((c[0], c[1], here, c[2], here), float(frame.a[1]), float(frame.b[1]), SIDE // 2)
+    out = []
+    for c in (2, 4):
+        v = t[np.isfinite(t[:, c])]
+        if len(v) < ENOUGH:
+            out.append(None)
+            continue
+        s, rest = _fit(v[:, 0], v[:, 1], v[:, c], v[:, c + 1])
+        r = np.hypot(v[:, 0], v[:, 1])
+        far = float(np.quantile(r, 0.98))
+        sure = rest < SPREAD and np.hypot(*s[:2]) < FARTHEST and far > 0.5
+        out.append((*(float(q) for q in s), far) if sure else None)
+    return tuple(out)
 
 
 PART = 162  # sensor pixels of a tile for the softness, which hold 80 x 80 greens of a turned grid

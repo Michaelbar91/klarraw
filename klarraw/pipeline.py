@@ -9,7 +9,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import devices, dng, engines, lens, models, native, rawio, render, sharpen
+from . import devices, dng, engines, lens, models, native, rawio, render, sharpen, texture
 
 
 @dataclass
@@ -202,8 +202,17 @@ def develop(frame, settings, view=None, original=False, progress=None, stop=lamb
     """The finished picture, or its cut-out `view` (y, x, h, w within the crop); `original`:
     the same without denoising -> (camera RGB, model id, luma strength)."""
     y0, x0, h, w = frame.crop
-    fix = lens.with_shift(frame.lens, frame, frame.crop[2:]) if settings.lens else None
     full = view is None
+    if not settings.lens:
+        fix = None
+    elif original or models.MODELS[models.pick(settings.model, frame.kind, frame.iso)]["engine"] != "klar":
+        fix = lens.with_shift(frame.lens, frame, frame.crop[2:])
+    else:  # a cut-out has to do with the raw data, which tell less than the denoised picture
+        if full and clean is None:
+            clean = engines.run(frame, models.pick(settings.model, frame.kind, frame.iso), None, settings.threads, progress, stop, settings.device)
+        if full or frame.fringes is None:
+            frame.fringes = texture.fringes(frame, clean if full else None)
+        fix = lens.with_fringes(frame.lens, frame.fringes, frame.crop[2:])
     view = (0, 0, h, w) if full else view
     y, x, sh, sw = fix.source(view) if fix else view
     region = None if full else (y0 + y, x0 + x, sh, sw)
@@ -284,7 +293,7 @@ def _finish(begun, src, dst, settings, stop):
     gain = render.exposure(f, thumb)
     pic = render.srgb8(f, thumb, gain)
     info = {"model": mid, "luma": round(luma, 2), "chroma": settings.chroma / 100, "iso": f.iso,
-            "hot_pixels": f.hot, "blur": f.blur, "shift": f.shift, "white": f._white, "lens": bool(settings.lens and f.lens), "settings": asdict(settings)}  # fmt: skip
+            "hot_pixels": f.hot, "blur": f.blur, "shift": f.shift, "fringes": f.fringes, "white": f._white, "lens": bool(settings.lens and f.lens), "settings": asdict(settings)}  # fmt: skip
     dst.parent.mkdir(parents=True, exist_ok=True)
     part = dst.with_name(dst.name + ".part")
     try:

@@ -60,6 +60,7 @@ class Frame:
     lens_name: str = ""
     blur: tuple = None  # sharpen.measure
     shift: tuple = None  # texture.offsets
+    fringes: tuple = None  # texture.fringes
     gain: float = 1  # how much darker x is than with the white level the camera states
     _demosaic: dict = field(default_factory=dict)
     _black: np.ndarray = None
