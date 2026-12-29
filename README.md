@@ -63,8 +63,8 @@ Ziehen in einem Bild verschiebt alle gemeinsam.
 ## Einstellungen
 
 - **Stärke nach ISO**: bei ISO 200 werden 35 % des Helligkeitsrauschens entfernt, ab ISO 1600 rund
-  70 %, bei ISO 51200 80 %. Das übrige feine Korn hält das Bild lebendig. Für ein ganz glattes Bild
-  ausschalten und den Regler auf 100 % stellen.
+  70 %, bei ISO 51200 80 %. Das übrige feine Korn hält das Bild lebendig. In sehr
+  dunklen Stellen bleibt weniger davon, dort sähe es grob aus. Für ein ganz glattes Bild ausschalten und den Regler auf 100 % stellen.
 - **Farbrauschen**: 100 % entfernt alles.
 - **Schärfen**: KlarRaw misst im Bild, wie unscharf Objektiv und Sensor zeichnen, in der Mitte und zum
   Rand hin, und rechnet das aus dem linearen Bild heraus (Richardson-Lucy). Bei wenig Rauschen misst es

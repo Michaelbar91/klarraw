@@ -119,6 +119,16 @@ class Strength(unittest.TestCase):
         self.assertLess(np.abs(got).max(), 0.3 * 2.5 * 0.0061 + 1e-5)
         self.assertAlmostEqual(got.std() / (0.3 * noise[:500] @ sharpen.LUMA).std(), 1, delta=0.05)
 
+    def test_less_grain_in_the_dark(self):
+        spread, left = 0.01, []
+        for bright in (0.5, 2, 5, 20):  # over the noise
+            out = np.full((300, 300, 3), bright * spread, np.float32)
+            noise = np.repeat(np.random.default_rng(3).normal(0, spread, (300, 300, 1)), 3, 2).astype(np.float32)
+            got = pipeline.give_back(out.copy(), noise, np.ones(3), 0.71, 1, None, lambda lum: np.full_like(lum, spread)) - out
+            left.append(got.std() / noise.std())
+        self.assertEqual(left, sorted(left))
+        np.testing.assert_allclose(left, (0.13, 0.19, 0.27, 0.29), atol=0.02)
+
     def test_highlights_lose_the_drift_but_not_gain_noise(self):
         rng = np.random.default_rng(4)
         true = np.full((900, 200, 3), 0.5, np.float32)

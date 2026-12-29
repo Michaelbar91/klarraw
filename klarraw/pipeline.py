@@ -55,6 +55,7 @@ def strength(settings, iso):
     return luma, settings.chroma / 100
 
 
+DARK = 0.9, 6.0, 0.7  # how much less grain in black, brightness over noise from which all of it, slope
 OUTLIER = 2.5  # noise beyond so many standard deviations would return as a speck, not as grain
 
 
@@ -62,7 +63,9 @@ def give_back(out, noise, wb, luma, chroma, detail=None, sd=None):
     """Return (1 - luma) of the brightness noise, or the share `detail` (per pixel) where that is
     more, and (1 - chroma) of the colour noise. `noise`: camera RGB, what was taken out; `sd`:
     how strong it should be (a function of the balanced luma). With it, single strong specks stay
-    out, and the grain thins out where the picture is hardly brighter than its noise."""
+    out, and the grain thins out where the picture is hardly brighter than its noise: brightened
+    for display it would be coarse there, with black specks. DxO PureRAW leaves 12 % of the noise in
+    black, 16 % where the picture is twice as strong as the noise, 24 % at five times."""
     g = wb.astype(np.float32)
     for y in range(0, out.shape[0], 256):
         s = np.s_[y : y + 256]
@@ -74,7 +77,8 @@ def give_back(out, noise, wb, luma, chroma, detail=None, sd=None):
             level = np.maximum((out[s] * g) @ sharpen.LUMA, 0)
             strong = sd(level)
             grain = np.clip(lum, -OUTLIER * strong, OUTLIER * strong)
-            k *= 1 - np.float32(luma * 0.5) * (1 - np.minimum(level / (4 * strong + 1e-9), 1))
+            less, full, slope = DARK
+            k *= 1 - np.float32(less * luma) * (1 - np.minimum(level / (full * strong + 1e-9), 1) ** np.float32(slope))
         if detail is not None:
             k = np.maximum(k, detail[s])
         out[s] += ((k * grain)[..., None] + np.float32(1 - chroma) * (d - lum[..., None])) / g
