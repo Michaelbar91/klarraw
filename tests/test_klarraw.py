@@ -270,6 +270,17 @@ class Sharpen(unittest.TestCase):
         sharpen.apply(f, out, (0, 0, 512, 512), "hard", "gain")
         self.assertLess(out.std(), 1.05 * flat.std())
 
+    def test_faint_structure_only_while_noise_is_low(self):
+        usual, faint = sharpen.GATE["greycard"], sharpen.FAINT["klarraw2"]
+        lo, hi = sharpen.NOISY
+        self.assertEqual(sharpen._faint("greycard-best", usual, lo / 9), usual)
+        for noise in (0, lo / 9, lo):
+            np.testing.assert_allclose(sharpen._faint("klarraw2", usual, noise), faint)
+        for noise in (hi, 9 * hi):
+            self.assertEqual(sharpen._faint("klarraw2", usual, noise), usual)
+        steps = [sharpen._faint("klarraw2", usual, n) for n in np.geomspace(lo, hi, 9)]
+        self.assertTrue(np.all(np.diff(steps, axis=0) > 0))
+
     def test_noise_returns_to_texture_only(self):
         f = self.frame(0.8, 1e-4)
         k, noise = sharpen.noise_of(f)

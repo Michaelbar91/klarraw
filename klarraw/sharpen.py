@@ -31,9 +31,12 @@ LEVELS = {
 # Fitted on pairs of ISO 12800/51200 and ISO 100 pictures: below, it takes the result away
 # from the sharpened ISO 100 picture; the two ISOs gave the same curve.
 GATE = {"gain": (0.05, 0.35), "greycard": (0.3, 2.0)}
-# These two leave so little false detail that sharpening much fainter structure still brings the
-# result nearer to the sharpened clean picture, in dark fur at ISO 6400 as well.
-FAINT = {"klarraw1-fein": (0.07, 0.5), "klarraw2": (0.07, 0.5)}
+# These two leave so little false detail that much fainter structure can be sharpened, in dark fur
+# as well: small lettering gets easier to read. With more noise than NOISY (its rise with the level,
+# in the luma) more and more false stripes would be sharpened too: the gate goes back to the one
+# above. A Sony A1 is there from ISO 6400 to 12800, so a camera with less noise a stop later.
+FAINT = {"klarraw1-fein": (0.07, 1.0), "klarraw2": (0.07, 1.0)}
+NOISY = (0.0007, 0.0014)
 
 
 def _edges(lum, noise, shape, origin, flipped):
@@ -241,6 +244,15 @@ def _feet(lum, new, low, y0):
     new[y, x] += (1 - line) * (floor - new[y, x])
 
 
+def _faint(model, gate, noise):
+    """The gate to sharpen by: that for faint structure, with more noise closer to the usual one."""
+    if model not in FAINT:
+        return gate
+    lo, hi = NOISY
+    t = float(np.clip(np.log(max(noise, lo) / lo) / np.log(hi / lo), 0, 1))
+    return tuple(a ** (1 - t) * b**t if t < 1 else b for a, b in zip(FAINT[model], gate))
+
+
 def apply(frame, rgb, region, level, engine, model=None):
     """Sharpen camera RGB of `region` in place: Richardson-Lucy deconvolution of the luma in
     linear light, stronger towards the corners, held back where only noise is left.
@@ -262,8 +274,9 @@ def apply(frame, rgb, region, level, engine, model=None):
     sharp = native.deconvolve(lum, sigma, TILE, 12)
     gate = GATE.get(engine, GATE["greycard"])
     new, texture = native.sharpen_gate(lum, sharp, noise, *gate, amount, OVERSHOOT)
-    if model in FAINT:  # noise is given back where there is as much structure as ever
-        new = native.sharpen_gate(lum, sharp, noise, *FAINT[model], amount, OVERSHOOT)[0]
+    faint = _faint(model, gate, noise[0])
+    if faint != gate:  # noise is given back where there is as much structure as ever
+        new = native.sharpen_gate(lum, sharp, noise, *faint, amount, OVERSHOOT)[0]
     if textured:  # noise would pass for fine detail
         new = lum + in_focus(lum, own) * (new - lum)
     # not at clipped places: their neighbours' shape is not known, and next to them nothing gets
