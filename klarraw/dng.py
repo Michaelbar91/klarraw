@@ -144,7 +144,7 @@ def _run(args):
 
 def read_tags(path):
     """Make, Model, ISO, lens and its correction data as the camera wrote them."""
-    r = _run(["-j", "-n", "-Make", "-Model", "-ISO", "-LensModel", *(f"-{t}" for t in lens.TAGS + rawio.CROP_TAGS), str(path)])
+    r = _run(["-j", "-n", "-Make", "-Model", "-ISO", "-LensModel", "-RawExposureBias", *(f"-{t}" for t in lens.TAGS + rawio.CROP_TAGS), str(path)])
     if r is None or not r.stdout:
         return {}
     try:

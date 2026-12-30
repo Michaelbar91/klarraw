@@ -30,7 +30,10 @@ LEVELS = {
 # structure over noise at which sharpening starts and is full, by the noise a model leaves.
 # Fitted on pairs of ISO 12800/51200 and ISO 100 pictures: below, it takes the result away
 # from the sharpened ISO 100 picture; the two ISOs gave the same curve.
-GATE = {"gain": (0.05, 0.35), "greycard": (0.3, 2.0), "klar": (0.3, 2.0)}
+GATE = {"gain": (0.05, 0.35), "greycard": (0.3, 2.0)}
+# These two leave so little false detail that sharpening much fainter structure still brings the
+# result nearer to the sharpened clean picture, in dark fur at ISO 6400 as well.
+FAINT = {"klarraw1-fein": (0.07, 0.5), "klarraw2": (0.07, 0.5)}
 
 
 def _edges(lum, noise, shape, origin, flipped):
@@ -80,6 +83,7 @@ def _edges(lum, noise, shape, origin, flipped):
     return np.sqrt(np.maximum(var, 0.04)), r
 
 
+FEW, MANY = 20, 150  # textured tiles: too few to tell the blur by, enough to go by them alone
 BLOCK = 4  # in_focus works on blocks of so many pixels
 
 
@@ -137,16 +141,27 @@ def noise_of(frame):
 
 def measure(frame):
     """The picture's own blur as sigma in pixels -> (centre, corner, places it rests on, whether
-    these are texture): from fine texture where noise leaves any, else from edges."""
-    found = _by_texture(frame)
-    return (*(found or _by_edges(frame)), bool(found))
+    these are texture): from fine texture where noise leaves any, else from edges. In between
+    from both, for edges tend to look softer: one more stop of ISO must not change the picture."""
+    found, sure = _by_texture(frame)
+    if sure == 1:
+        return (*found, True)
+    edges = _by_edges(frame)
+    if not sure:
+        return (*edges, False)
+    c, d = (sure * a + (1 - sure) * b for a, b in zip(found[:2], edges[:2]))
+    return c, d, found[2], True
 
 
 def _by_texture(frame):
-    """The sharpest tenth of the textured tiles counts, zone by zone. An 85 mm f/1.4 gives 0.2 to
+    """-> (centre, corner, tiles), and how far to rely on it, from 0 to 1.
+    The sharpest tenth of the textured tiles counts, zone by zone. An 85 mm f/1.4 gives 0.2 to
     0.3 in the centre, a 200-600 mm at 600 mm 0.7. What to take out for that follows DxO's lens
     profiles of the two (0.6 and 1.2), a little below them: rather too soft than too hard."""
     sig, rad = texture.softness(frame)
+    sure = float(np.clip((len(sig) - FEW) / (MANY - FEW), 0, 1))
+    if not sure:
+        return None, 0
     m, t, wt = [], [], []
     for lo, hi in ((0, 0.4), (0.4, 0.7), (0.7, 1.01)):
         z = (rad >= lo) & (rad < hi)
@@ -154,13 +169,14 @@ def _by_texture(frame):
             m.append([1, float((rad[z] ** 2).mean())])
             t.append(0.3 + 1.35 * float(np.quantile(sig[z], 0.1)))
             wt.append(min(int(z.sum()), 200))
-    if not m or m[0][1] > 0.16:  # the centre has to show itself
-        return None
+    if not m or m[0][1] > 0.16:  # the centre does not show itself: all tiles as one
+        m, wt, sure = [[1, float((rad**2).mean())]], [min(len(sig), 200)], min(sure, 0.5)
+        t = [0.3 + 1.35 * float(np.quantile(sig, 0.1))]
     # held by a typical lens as far as the outer parts say nothing
     m, t, wt = np.array(m + [[0, 1]], float), np.array(t + [0.3]), np.sqrt(np.array(wt + [15], float))
     c, d = np.linalg.lstsq(m * wt[:, None], t * wt, rcond=None)[0]
     c = float(np.clip(c, 0.5, SOFTEST))
-    return c, c + float(np.clip(d, 0.15, 0.7)), len(sig)
+    return (c, c + float(np.clip(d, 0.15, 0.7)), len(sig)), sure
 
 
 def _by_edges(frame):
@@ -225,7 +241,7 @@ def _feet(lum, new, low, y0):
     new[y, x] += (1 - line) * (floor - new[y, x])
 
 
-def apply(frame, rgb, region, level, engine):
+def apply(frame, rgb, region, level, engine, model=None):
     """Sharpen camera RGB of `region` in place: Richardson-Lucy deconvolution of the luma in
     linear light, stronger towards the corners, held back where only noise is left.
     -> how much of the taken noise to give back per pixel, or None."""
@@ -244,7 +260,10 @@ def apply(frame, rgb, region, level, engine):
     k, noise = noise_of(frame)
     lum = np.maximum(rgb @ k, 0) + np.float32(PEDESTAL)
     sharp = native.deconvolve(lum, sigma, TILE, 12)
-    new, texture = native.sharpen_gate(lum, sharp, noise, *GATE[engine], amount, OVERSHOOT)
+    gate = GATE.get(engine, GATE["greycard"])
+    new, texture = native.sharpen_gate(lum, sharp, noise, *gate, amount, OVERSHOOT)
+    if model in FAINT:  # noise is given back where there is as much structure as ever
+        new = native.sharpen_gate(lum, sharp, noise, *FAINT[model], amount, OVERSHOOT)[0]
     if textured:  # noise would pass for fine detail
         new = lum + in_focus(lum, own) * (new - lum)
     # not at clipped places: their neighbours' shape is not known, and next to them nothing gets

@@ -74,6 +74,12 @@ class White(unittest.TestCase):
         for k in (0.05, 0.4, 0.6):
             self.assertEqual(self.end(np.minimum(self.sun * k, 15300 - self.sun % 900)), 16383)
 
+    def test_fuji_exposes_less_for_more_dynamic_range(self):
+        for bias, held in ((-1.72, 1.07), (-0.72, 0.07), (-2.72, 2.07), ("-1.72", 1.07), (0, 0), (-9, 3)):
+            self.assertAlmostEqual(rawio.held_back({"RawExposureBias": bias}), held)
+        self.assertEqual(rawio.held_back({}), 0)
+        self.assertEqual(rawio.held_back({"RawExposureBias": "n/a"}), 0)
+
     def test_the_file_makes_up_for_it(self):
         with tempfile.TemporaryDirectory() as d:
             p, jpg = Path(d) / "a.dng", render.encode(np.zeros((8, 8, 3), np.uint8))
@@ -316,7 +322,20 @@ class Texture(unittest.TestCase):
     def test_noise_is_no_texture(self):
         f = self.frame(noise=0.01)
         self.assertLess(len(texture.softness(f)[0]), 25)
-        self.assertIsNone(sharpen._by_texture(f))
+        self.assertEqual(sharpen._by_texture(f)[1], 0)
+
+    def test_little_texture_counts_together_with_the_edges(self):
+        n, both = 200, []
+        sig, rad = np.full(n, 0.5), np.linspace(0, 1, n)
+        with mock.patch.object(sharpen, "_by_edges", return_value=(1.1, 1.35, 900)):
+            for left in (200, 140, 110, 80, 50, 20):
+                at = np.linspace(0, n - 1, left).astype(int)
+                with mock.patch.object(texture, "softness", return_value=(sig[at], rad[at])):
+                    both.append(sharpen.measure(None))
+        centre = [m[0] for m in both]
+        self.assertAlmostEqual(centre[0], 0.975, delta=0.05)
+        self.assertEqual(both[-1], (1.1, 1.35, 900, False))
+        self.assertLess(np.abs(np.diff(centre)).max(), 0.07)  # no leap from one to the other
 
     def test_finds_colours_out_of_line(self):
         for shift in ((-0.1, 0.5, 0.2, -0.9), (0.6, 0.0, -1.3, 0.4)):

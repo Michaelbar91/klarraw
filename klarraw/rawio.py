@@ -62,6 +62,7 @@ class Frame:
     shift: tuple = None  # texture.offsets
     fringes: tuple = None  # texture.fringes
     gain: float = 1  # how much darker x is than with the white level the camera states
+    held: float = 0  # stops by which the camera exposed less than its picture is to look (Fujifilm)
     _demosaic: dict = field(default_factory=dict)
     _black: np.ndarray = None
     _white: float = 0
@@ -116,6 +117,16 @@ class Frame:
                 a, b = self.x[i::n, j::n][::7, ::7], out[i::n, j::n, self.cfa[i, j]][::7, ::7]
                 if abs(float(np.median(b - np.clip(a, -PEDESTAL, 1)))) > 0.01:
                     raise RuntimeError("LibRaw liefert auf diesem Rechner ein falsches Bild, bitte melden")
+
+
+def held_back(tags):
+    """Stops by which a Fujifilm picture is to be brightened: with a dynamic range of 200 or 400 %
+    the camera exposes one or two stops less. The base is what Adobe and DxO go by: 1.07 stops
+    for the X-H2S at 200 %, where the camera notes -1.72."""
+    try:
+        return min(max(-float(tags["RawExposureBias"]) - 0.65, 0.0), 3.0)
+    except (KeyError, TypeError, ValueError):
+        return 0.0
 
 
 CROP_TAGS = ("DefaultCropOrigin", "DefaultCropSize", "RawImageCropTopLeft", "RawImageCroppedSize")

@@ -189,7 +189,7 @@ def denoise(frame, settings, region=None, progress=None, stop=lambda: False, cle
     if stop():
         raise engines.Stopped
     # the picture is sharpened, what is given back of the noise is not
-    detail = sharpen.apply(frame, clean, region, level, engine)
+    detail = sharpen.apply(frame, clean, region, level, engine, mid)
     if luma < 1 or chroma < 1 or detail is not None:
         give_back(clean, noise, frame.wb, luma, chroma, detail, _grain(frame))
     return clean, mid, luma
@@ -237,6 +237,7 @@ def load(path, settings):
     f.lens_name = str(tags.get("LensModel") or "").strip()
     f.crop = rawio.crop_of(f, tags)
     f.lens = lens.read(tags, f.crop[2:])
+    f.held = rawio.held_back(tags)
     try:
         f.iso = f.iso or float(tags.get("ISO") or 0)
     except (TypeError, ValueError):
@@ -304,7 +305,7 @@ def _finish(begun, src, dst, settings, stop):
         dng.write(
             part, rgb, make=f.make, model=f.model or "Unknown", xyz_cam=f.xyz_cam, wb=f.wb,
             flip=f.flip, preview=(render.encode(pic, quality=88), pic.shape[1], pic.shape[0]),
-            note=json.dumps(info), exposure=math.log2(f.gain),
+            note=json.dumps(info), exposure=math.log2(f.gain) + f.held,
         )  # fmt: skip
         warning = dng.copy_exif(src, part)
         if stop():
