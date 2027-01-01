@@ -17,8 +17,8 @@ from klarraw import __version__  # noqa: E402
 
 PYTHON = ("https://api.nuget.org/v3-flatcontainer/python/3.13.17/python.3.13.17.nupkg",
           "dce409744b088f94c6e37ba41f8100c384c27e029e843237364c602d30d475e5")  # fmt: skip
-EXIFTOOL = ("https://downloads.sourceforge.net/project/exiftool/exiftool-13.61_64.zip",
-            "ab75b37515385a753aa60a58f68ffffe1ff81e43b319df9540978fb19e0580e5")  # fmt: skip
+EXIFTOOL = ("https://downloads.sourceforge.net/project/exiftool/exiftool-13.68_64.zip",
+            "5a8826d52ecbf52147ad97326b00b35e00168b83fa068931f11be3984295b7bf")  # fmt: skip
 BAT = '@echo off\r\nstart "" "%~dp0python\\pythonw.exe" "%~dp0app\\start.pyw"\r\n'
 UNUSED = {"test", "idlelib", "tkinter", "ensurepip", "turtledemo", "lib2to3", "venv", "__pycache__"}
 

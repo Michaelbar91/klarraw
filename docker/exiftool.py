@@ -7,8 +7,8 @@ import tarfile
 import urllib.request
 from pathlib import Path
 
-URL = "https://downloads.sourceforge.net/project/exiftool/Image-ExifTool-13.61.tar.gz"
-SHA256 = "df7f42c14b4f58a60bec39feae0ee9593000ee27e44920d2b0a21c6627de0baa"
+URL = "https://downloads.sourceforge.net/project/exiftool/Image-ExifTool-13.68.tar.gz"
+SHA256 = "5924f8d1c12f1ac2327eaa0fc59516506d3ae14fdaf5e691b025a0946c2453ef"
 
 with urllib.request.urlopen(urllib.request.Request(URL, headers={"User-Agent": "curl/8"}), timeout=120) as r:
     data = r.read()
