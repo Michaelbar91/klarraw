@@ -171,11 +171,17 @@ def denoise(frame, settings, region=None, progress=None, stop=lambda: False, cle
     lie off green. They are put right before sharpening, which would tie a fringe to the edge."""
     mid = models.pick(settings.model, frame.kind, frame.iso)
     engine = models.MODELS[mid]["engine"]
+    y, x, h, w = region or (0, 0, *frame.shape)
+    stray = settings.lens and engine == "klar"
+    if stray and region and clean is None:  # a cut-out needs its surroundings to tell stray light
+        top, left = (max(0, v - native.AROUND) // 12 * 12 for v in (y, x))
+        region = top, left, min(frame.shape[0], y + h + native.AROUND) - top, min(frame.shape[1], x + w + native.AROUND) - left
+    else:
+        top, left = y, x
     if clean is None:
         clean = engines.run(frame, mid, region, settings.threads, progress, stop, settings.device)
+    here = np.s_[y - top : y - top + h, x - left : x - left + w]
     luma, chroma = strength(settings, frame.iso)
-    region = region or (0, 0, *frame.shape)
-    y, x, h, w = region
     bright = engine == "gain" and frame.x[y : y + h, x : x + w].max() > 0.75
     level = settings.sharpen
     noise = None
@@ -183,9 +189,12 @@ def denoise(frame, settings, region=None, progress=None, stop=lambda: False, cle
         noisy = frame.demosaic(True)[y : y + h, x : x + w]
         if bright:
             clean = keep_highlights(clean, noisy)
-        noise = noisy - clean
+        noise = noisy - clean[here]
     if apart:
-        clean = native.align(clean, (y, x), frame.shape, *apart, native.near_white(clean), frame.wb)
+        clean = native.align(clean, (top, left), frame.shape, *apart, native.near_white(clean), frame.wb)
+    if stray:
+        clean = native.violet(clean, frame.wb)
+    clean, region = clean[here], (y, x, h, w)
     if stop():
         raise engines.Stopped
     # the picture is sharpened, what is given back of the noise is not

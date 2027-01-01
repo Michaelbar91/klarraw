@@ -17,7 +17,7 @@ from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 os.environ.setdefault("KLARRAW_DATA", tempfile.mkdtemp())
-from klarraw import devices, dng, engines, lens, models, pipeline, rawio, render, report, server, sharpen, texture, upscale, watch  # noqa: E402
+from klarraw import devices, dng, engines, lens, models, native, pipeline, rawio, render, report, server, sharpen, texture, upscale, watch  # noqa: E402
 
 
 class Dng(unittest.TestCase):
@@ -932,6 +932,63 @@ class Fringes(unittest.TestCase):
         got = pipeline.develop(f, st, clean=self.picture.copy())[0]
         off = [np.abs(v[30:-30, 30:-30, 0] - v[30:-30, 30:-30, 1]).mean() / v[..., 1].std() for v in (self.picture, got)]
         self.assertLess(off[1], 0.45 * off[0])
+
+
+class Violet(unittest.TestCase):
+    """Stray light: twigs before a bright sky come out of the lens violet."""
+
+    WB = np.float32([2.0, 1.0, 1.5])
+
+    def twigs(self, stray=0.08, half=5):
+        yy, xx = np.mgrid[:600, :800].astype(np.float32)
+        sky = np.where(np.abs((xx + 0.4 * yy) % 60 - 30) < half, 0.04, 1).astype(np.float32)
+        around = native.smooth(native.smooth(sky, 4.0), 4.0)
+        red = (1 - stray) * sky + stray * around
+        return 0.6 * np.stack([red / 2, sky, red / 1.5], 2), sky < 0.5
+
+    def excess(self, img):
+        return np.minimum(img[..., 0] * 2, img[..., 2] * 1.5) - img[..., 1]
+
+    def test_twigs_lose_it_and_the_sky_stays(self):
+        img, twig = self.twigs()
+        got = native.violet(img, 3 * self.WB)  # only the ratio counts
+        np.testing.assert_array_equal(got[..., 1], img[..., 1])
+        np.testing.assert_allclose(got[~twig], img[~twig], atol=1e-6)
+        inner = np.s_[100:-100, 100:-100]
+        before, after = (self.excess(v)[inner][twig[inner]] for v in (img, got))
+        self.assertGreater(before.mean(), 0.01)
+        self.assertLess(after.mean(), 0.1 * before.mean())
+        self.assertGreater(after.min(), -1e-4)  # never green
+
+    def test_a_violet_flower_and_a_picture_without_light_stay(self):
+        img, twig = self.twigs(0, 10)  # one thinner than that could be stray light as well
+        img[twig] = np.float32([0.1, 0.04, 0.15])
+        np.testing.assert_allclose(native.violet(img, self.WB), img, atol=2e-3)
+        dark = 0.004 * self.twigs()[0]
+        np.testing.assert_array_equal(native.violet(dark, self.WB), dark)
+
+    def test_tiles_do_not_show(self):
+        img, _ = self.twigs()
+        img = np.tile(img, (2, 2, 1))  # 1200 x 1600: four tiles
+        part, a = native.violet(img[880:1180, 900:1300], self.WB), native.AROUND
+        np.testing.assert_allclose(part[a:-a, a:-a], native.violet(img, self.WB)[880 + a : 1180 - a, 900 + a : 1300 - a], atol=1e-6)
+
+    def test_the_preview_shows_what_the_file_gets(self):
+        img, _ = self.twigs()
+        for lens_on in (True, False):
+            f = SimpleNamespace(shape=img.shape[:2], kind="bayer", iso=100, crop=(0, 0, 600, 800), lens=None, fringes=(None, None),
+                                wb=self.WB, a=np.full(3, 1e-5), b=np.full(3, 1e-7), x=img[..., 1], demosaic=lambda _: img)  # fmt: skip
+            st = pipeline.Settings.of({"model": "klarraw3", "sharpen": "off", "strength": "100", "lens": lens_on})
+
+            def net(frame, model, region, *_):
+                y, x, h, w = region or (0, 0, *frame.shape)
+                return img[y : y + h, x : x + w].copy()
+
+            with mock.patch.object(engines, "run", net):
+                whole = pipeline.denoise(f, st)[0]
+                part = pipeline.denoise(f, st, (211, 333, 150, 170))[0]
+            np.testing.assert_allclose(part, whole[211:361, 333:503], atol=1e-6)
+            self.assertEqual(np.array_equal(whole, img), not lens_on)
 
 
 class DarkLines(unittest.TestCase):

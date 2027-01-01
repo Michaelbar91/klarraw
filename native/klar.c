@@ -2,6 +2,7 @@
  * - klar_block_stats: per-block mean and noise residual (after greycard's estimate_noise)
  * - klar_hot_pixels:  isolated hot photosites, any CFA with a period of up to 6
  * - klar_settle:      colour of areas as the sensor saw it, after denoising
+ * - klar_violet:      light from beside that the lens left in dark places, violet
  * - klar_ljpeg:       lossless JPEG (SOF3, predictor 1, 3 components, 16 bit) for DNG tiles
  */
 #include <stddef.h>
@@ -721,5 +722,162 @@ API int klar_settle(const float *x, const float *img, float *out, int h, int w, 
         }
     }
     free(m), free(t), free(put);
+    return 0;
+}
+
+/* ---- violet beside bright places ------------------------------------------ */
+
+#define STRAY 0.2f /* of the light around, at most so much is stray */
+#define NEAR 12    /* pixels to the brighter place */
+#define GUARD 10   /* cells around violet that is real */
+
+static inline float ramp(float x, float a, float b) {
+    x = (x - a) / (b - a);
+    x = x < 0 ? 0 : x > 1 ? 1 : x;
+    return x * x * (3 - 2 * x);
+}
+
+/* Gaussian blur of h x w, the edges repeated; `t` holds (h + 2r) x w, `k` comes from bell(). */
+static void soften(const float *in, float *out, float *t, int h, int w, float sigma) {
+    float k[32];
+    const int r = bell(sigma, k);
+    for (int y = 0; y < h; y++) {
+        const float *a = in + (size_t)y * w;
+        float *b = t + (size_t)y * w;
+        for (int x = 0; x < w; x++) b[x] = k[0] * a[x];
+        for (int i = 1; i <= r; i++) {
+            const int m = i < w ? i : w;
+            for (int x = 0; x < m; x++) b[x] += k[i] * a[0];
+            for (int x = i; x < w; x++) b[x] += k[i] * a[x - i];
+            for (int x = 0; x < w - i; x++) b[x] += k[i] * a[x + i];
+            for (int x = w - m; x < w; x++) b[x] += k[i] * a[w - 1];
+        }
+    }
+    for (int y = 0; y < h; y++) {
+        float *b = out + (size_t)y * w;
+        for (int x = 0; x < w; x++) b[x] = k[0] * t[(size_t)y * w + x];
+        for (int i = 1; i <= r; i++) {
+            const float *u = t + (size_t)(y - i < 0 ? 0 : y - i) * w, *d = t + (size_t)(y + i >= h ? h - 1 : y + i) * w;
+            for (int x = 0; x < w; x++) b[x] += k[i] * (u[x] + d[x]);
+        }
+    }
+}
+
+/* Largest value within n to each side, of values from 0; `t` holds (h + 2n) x (w + 2n). */
+static void most_near(const float *in, float *out, float *t, int h, int w, int n) {
+    const int ww = w + 2 * n, hh = h + 2 * n, all = 2 * n + 1;
+    memset(t, 0, (size_t)hh * ww * sizeof(float));
+    for (int y = 0; y < h; y++) {
+        float *b = t + (size_t)(y + n) * ww;
+        memcpy(b + n, in + (size_t)y * w, w * sizeof(float));
+        for (int span = 1, step; span < all; span += step) {
+            step = span < all - span ? span : all - span;
+            for (int x = 0; x < ww - step; x++) b[x] = b[x] > b[x + step] ? b[x] : b[x + step];
+        }
+    }
+    for (int span = 1, step; span < all; span += step) {
+        step = span < all - span ? span : all - span;
+        for (int y = 0; y < hh - step; y++) {
+            float *a = t + (size_t)y * ww;
+            const float *b = a + (size_t)step * ww;
+            for (int x = 0; x < w; x++) a[x] = a[x] > b[x] ? a[x] : b[x];
+        }
+    }
+    for (int y = 0; y < h; y++) memcpy(out + (size_t)y * w, t + (size_t)y * ww, w * sizeof(float));
+}
+
+/* Mean of every cell of 4 x 4, the edge repeated where the last one is cut. */
+static void to_cells(const float *in, float *out, int h, int w, int ny, int nx) {
+    for (int cy = 0; cy < ny; cy++)
+        for (int cx = 0; cx < nx; cx++) {
+            float s = 0;
+            for (int j = 0; j < CELL; j++)
+                for (int i = 0; i < CELL; i++) {
+                    const int y = cy * CELL + j, x = cx * CELL + i;
+                    s += in[(size_t)(y < h ? y : h - 1) * w + (x < w ? x : w - 1)];
+                }
+            out[(size_t)cy * nx + cx] = s / (CELL * CELL);
+        }
+}
+
+static inline float from_cells(const float *in, int ny, int nx, int y, int x) {
+    float fy = (y + 0.5f) / CELL - 0.5f, fx = (x + 0.5f) / CELL - 0.5f;
+    fy = fy < 0 ? 0 : fy > ny - 1 ? ny - 1 : fy, fx = fx < 0 ? 0 : fx > nx - 1 ? nx - 1 : fx;
+    const int y0 = (int)fy, x0 = (int)fx, y1 = y0 + 1 < ny ? y0 + 1 : y0, x1 = x0 + 1 < nx ? x0 + 1 : x0;
+    const float *a = in + (size_t)y0 * nx, *b = in + (size_t)y1 * nx;
+    fy -= y0, fx -= x0;
+    return (1 - fy) * ((1 - fx) * a[x0] + fx * a[x1]) + fy * ((1 - fx) * b[x0] + fx * b[x1]);
+}
+
+/* A lens wide open spreads red and blue of a bright sky into the twigs before it, green hardly:
+ * they come out violet. What the light around explains of it is taken off red and blue, green
+ * stays. Left alone is violet that stray light does not explain, with what lies around it (a
+ * flower), and a place where few of the dark spots beside something bright are violet.
+ * For the part [y0, y1) x [x0, x1) of the picture; y0 and x0 are multiples of 4. */
+API int klar_violet(const float *img, float *out, int fh, int fw, const float *wb, int around, int y0, int y1, int x0, int x1) {
+    const int a = y0 - around < 0 ? 0 : (y0 - around) / CELL * CELL, b = x0 - around < 0 ? 0 : (x0 - around) / CELL * CELL;
+    const int h = (y1 + around < fh ? y1 + around : fh) - a, w = (x1 + around < fw ? x1 + around : fw) - b;
+    const int ny = (h + CELL - 1) / CELL, nx = (w + CELL - 1) / CELL;
+    const size_t n = (size_t)h * w, nc = (size_t)ny * nx;
+    float *m = malloc((8 * n + (size_t)(h + 2 * NEAR) * (w + 2 * NEAR) + 6 * nc + (size_t)(ny + 2 * GUARD) * (nx + 2 * GUARD)) * sizeof(float));
+    if (!m) return -1;
+    float *l = m, *e = l + n, *white = e + n, *stray = white + n, *top = stray + n, *edge = top + n, *q = edge + n, *t = q + n;
+    float *real = t + n + (size_t)(h + 2 * NEAR) * (w + 2 * NEAR), *dark = real + nc, *wide = dark + nc, *seen = wide + nc, *tc = seen + nc;
+    float brightest = 0;
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++) {
+            const float *v = img + 3 * ((size_t)(a + y) * fw + b + x);
+            const float r = v[0] * wb[0], g = v[1], u = v[2] * wb[2], low = r < u ? r : u;
+            const size_t o = (size_t)y * w + x;
+            const float s = (r + 2 * g + u) / 4, k = low < g ? low : g;
+            l[o] = s > 0 ? s : 0, e[o] = low - g, white[o] = k < 0 ? 0 : k > 1 ? 1 : k;
+            if (white[o] > brightest) brightest = white[o];
+        }
+    for (int y = y0; y < y1; y++) memcpy(out + 3 * ((size_t)y * fw + x0), img + 3 * ((size_t)y * fw + x0), 3 * (x1 - x0) * sizeof(float));
+    if (brightest <= 0.005f) { /* nothing bright enough */
+        free(m);
+        return 0;
+    }
+    soften(white, stray, t, h, w, 4);
+    soften(white, edge, t, h, w, 1.5f);
+    most_near(edge, top, t, h, w, NEAR);
+    for (size_t o = 0; o < n; o++) {
+        const float ratio = (top[o] + 1e-4f) / (l[o] + 1e-4f);
+        edge[o] = ratio <= 2 ? 0 : ratio >= 4 ? 1 : ramp(log2f(ratio), 1, 2);
+        q[o] = e[o] - STRAY * stray[o] * edge[o];
+    }
+    to_cells(q, wide, h, w, ny, nx), soften(wide, real, tc, ny, nx, 1);
+    to_cells(l, wide, h, w, ny, nx), soften(wide, dark, tc, ny, nx, 1);
+    for (size_t o = 0; o < nc; o++) {
+        const float v = real[o] / (dark[o] + 1e-3f);
+        wide[o] = v < 0.05f ? 0 : ((v > 1 ? 1 : v) - 0.05f) / 0.95f;
+    }
+    most_near(wide, dark, tc, ny, nx, GUARD);
+    soften(dark, real, tc, ny, nx, GUARD / 3.0f);
+    for (size_t o = 0; o < n; o++) {
+        white[o] = edge[o] * ramp(stray[o] / (top[o] + 1e-4f), 0.05f, 0.2f) * ramp(top[o], 0.005f, 0.02f);
+        q[o] = white[o] * ramp(e[o] / (l[o] + 1e-4f), 0.05f, 0.15f);
+    }
+    to_cells(q, wide, h, w, ny, nx), soften(wide, seen, tc, ny, nx, 6);
+    to_cells(white, wide, h, w, ny, nx), soften(wide, dark, tc, ny, nx, 6);
+    for (size_t o = 0; o < nc; o++) seen[o] = ramp(seen[o] / (dark[o] + 0.03f), 0.25f, 0.5f);
+    for (int y = y0 - a; y < y1 - a; y++)
+        for (int x = x0 - b; x < x1 - b; x++) {
+            const size_t o = (size_t)y * w + x;
+            const float most = STRAY * stray[o] * edge[o];
+            if (e[o] <= 0 || most <= 0) continue;
+            const float often = from_cells(seen, ny, nx, y, x);
+            if (often <= 0) continue;
+            const float spare = e[o] - 1.5f * from_cells(real, ny, nx, y, x) * l[o];
+            float off = e[o] < most ? e[o] : most;
+            off = (off < spare ? off : spare > 0 ? spare : 0) * often;
+            float *v = out + 3 * ((size_t)(a + y) * fw + b + x);
+            /* where violet went, so does the blue that is left above red */
+            float blue = v[2] * wb[2] - v[1] - e[o];
+            blue = blue < most - off ? blue : most - off;
+            blue = (blue > 0 ? blue : 0) * off / (e[o] + 1e-6f);
+            v[0] -= off / wb[0], v[2] -= (off + blue) / wb[2];
+        }
+    free(m);
     return 0;
 }
