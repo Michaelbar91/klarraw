@@ -60,7 +60,7 @@ class Frame:
     lens_name: str = ""
     blur: tuple = None  # sharpen.measure
     shift: tuple = None  # texture.offsets
-    fringes: tuple = None  # texture.fringes
+    fringes: dict = field(default_factory=dict)  # of each model, texture.fringes
     gain: float = 1  # how much darker x is than with the white level the camera states
     held: float = 0  # stops by which the camera exposed less than its picture is to look (Fujifilm)
     _demosaic: dict = field(default_factory=dict)

@@ -220,12 +220,17 @@ def develop(frame, settings, view=None, original=False, progress=None, stop=lamb
         fix = None
     elif original or models.MODELS[mid]["engine"] != "klar":
         fix = lens.with_shift(frame.lens, frame, frame.crop[2:])
-    else:  # a cut-out has to do with the raw data, which tell less than the denoised picture
+    else:
         if full and clean is None:
             clean = engines.run(frame, mid, None, settings.threads, progress, stop, settings.device)
-        if full or frame.fringes is None:
-            frame.fringes = texture.fringes(frame, clean if full else None)
-        apart, fix = lens.fringes(frame.lens, frame.fringes, frame.shape), lens.plain(frame.lens)
+        # a network that takes the fringes away leaves next to nothing of what the raw data and the
+        # camera tell about them: to correct by those would bring new ones
+        gone = models.MODELS[mid].get("settle", False)
+        if full:
+            frame.fringes[mid] = texture.fringes(frame, clean)
+        elif mid not in frame.fringes:  # the raw data tell less than the denoised picture
+            frame.fringes[mid] = (None, None) if gone else texture.fringes(frame)
+        apart, fix = lens.fringes(None if gone else frame.lens, frame.fringes[mid], frame.shape), lens.plain(frame.lens)
     view = (0, 0, h, w) if full else view
     y, x, sh, sw = fix.source(view) if fix else view
     region = None if full else (y0 + y, x0 + x, sh, sw)
@@ -307,7 +312,7 @@ def _finish(begun, src, dst, settings, stop):
     gain = render.exposure(f, thumb)
     pic = render.srgb8(f, thumb, gain)
     info = {"model": mid, "luma": round(luma, 2), "chroma": settings.chroma / 100, "iso": f.iso,
-            "hot_pixels": f.hot, "blur": f.blur, "shift": f.shift, "fringes": f.fringes, "white": f._white, "lens": bool(settings.lens and f.lens), "settings": asdict(settings)}  # fmt: skip
+            "hot_pixels": f.hot, "blur": f.blur, "shift": f.shift, "fringes": f.fringes.get(mid), "white": f._white, "lens": bool(settings.lens and f.lens), "settings": asdict(settings)}  # fmt: skip
     dst.parent.mkdir(parents=True, exist_ok=True)
     part = dst.with_name(dst.name + ".part")
     try:

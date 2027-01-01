@@ -925,13 +925,31 @@ class Fringes(unittest.TestCase):
 
     def test_no_fringe_comes_back_with_the_sharpening(self):
         rng = np.random.default_rng(6)
-        f = SimpleNamespace(**vars(self.frame), wb=np.ones(3), kind_=0, iso=100, crop=(0, 0, 1500, 2000), lens=None, fringes=None,
+        f = SimpleNamespace(**vars(self.frame), wb=np.ones(3), kind_=0, iso=100, crop=(0, 0, 1500, 2000), lens=None, fringes={},
                             shift=(0.0,) * 4, blur=(0.8, 0.9, 9, True), x=self.picture[..., 1])  # fmt: skip
         f.demosaic = lambda _: self.picture + rng.normal(0, 1e-4, self.picture.shape).astype(np.float32)
         st = pipeline.Settings.of({"model": "klarraw2", "sharpen": "standard"})
         got = pipeline.develop(f, st, clean=self.picture.copy())[0]
         off = [np.abs(v[30:-30, 30:-30, 0] - v[30:-30, 30:-30, 1]).mean() / v[..., 1].std() for v in (self.picture, got)]
         self.assertLess(off[1], 0.45 * off[0])
+
+    def test_a_network_without_fringes_gets_none_from_the_raw_data(self):
+        """Its preview showed fringes that the finished picture did not have."""
+        warp = np.ones((3, 513))
+        warp[0], warp[2] = 1.0006, 0.9994
+        clean = np.repeat(self.picture[..., 1:2], 3, 2)
+        f = SimpleNamespace(**vars(self.frame), wb=np.ones(3), iso=100, crop=(0, 0, 1500, 2000), fringes={"klarraw2": ((0, 0, 2, 0, 1),) * 2},
+                            lens=lens.Lens(warp, np.ones(513), (1500, 2000)))  # fmt: skip
+        told = {}
+        for model in ("klarraw2", "klarraw3"):
+            f.fringes.pop("klarraw3", None)
+            for name, view in (("part", (0, 0, 300, 400)), ("whole", None)):
+                with mock.patch.object(pipeline, "denoise", lambda *a: (told.__setitem__((model, name), a[6]), (clean, model, 0))[1]):
+                    with mock.patch.object(pipeline, "darkest", lambda _: 0):
+                        pipeline.develop(f, pipeline.Settings.of({"model": model}), view, clean=None if view else clean)
+        self.assertIsNotNone(told["klarraw2", "part"])
+        self.assertIsNone(told["klarraw3", "part"])
+        self.assertIsNone(told["klarraw3", "whole"])
 
 
 class Violet(unittest.TestCase):
@@ -976,7 +994,7 @@ class Violet(unittest.TestCase):
     def test_the_preview_shows_what_the_file_gets(self):
         img, _ = self.twigs()
         for lens_on in (True, False):
-            f = SimpleNamespace(shape=img.shape[:2], kind="bayer", iso=100, crop=(0, 0, 600, 800), lens=None, fringes=(None, None),
+            f = SimpleNamespace(shape=img.shape[:2], kind="bayer", iso=100, crop=(0, 0, 600, 800), lens=None, fringes={},
                                 wb=self.WB, a=np.full(3, 1e-5), b=np.full(3, 1e-7), x=img[..., 1], demosaic=lambda _: img)  # fmt: skip
             st = pipeline.Settings.of({"model": "klarraw3", "sharpen": "off", "strength": "100", "lens": lens_on})
 
