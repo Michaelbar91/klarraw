@@ -194,6 +194,8 @@ def denoise(frame, settings, region=None, progress=None, stop=lambda: False, cle
         clean = native.align(clean, (top, left), frame.shape, *apart, native.near_white(clean), frame.wb)
     if stray:
         clean = native.violet(clean, frame.wb)
+        if models.MODELS[mid].get("settle"):  # made and measured for the network that leaves but a seam
+            clean = native.seam(clean, frame.wb)
     clean, region = clean[here], (y, x, h, w)
     if stop():
         raise engines.Stopped

@@ -3,6 +3,7 @@
  * - klar_hot_pixels:  isolated hot photosites, any CFA with a period of up to 6
  * - klar_settle:      colour of areas as the sensor saw it, after denoising
  * - klar_violet:      light from beside that the lens left in dark places, violet
+ * - klar_seam:        the narrow seam of it that stays beside bright edges
  * - klar_ljpeg:       lossless JPEG (SOF3, predictor 1, 3 components, 16 bit) for DNG tiles
  */
 #include <stddef.h>
@@ -809,6 +810,17 @@ static inline float from_cells(const float *in, int ny, int nx, int y, int x) {
     return (1 - fy) * ((1 - fx) * a[x0] + fx * a[x1]) + fy * ((1 - fx) * b[x0] + fx * b[x1]);
 }
 
+/* 0 to 1: does `top` outshine `l` by `lo` stops, or by `hi`? */
+static inline float brighter(float top, float l, float lo, float hi) {
+    return ramp(log2f((top + 1e-4f) / (l + 1e-4f)), lo, hi);
+}
+
+/* Red or blue against green in the dark ground around, from the sums `far` of klar_seam. */
+static inline float ground_colour(const float *far, int c, size_t nc, int ny, int nx, int y, int x) {
+    const float g = from_cells(far + nc, ny, nx, y, x), v = from_cells(far + c * nc, ny, nx, y, x) / (g > 1e-6f ? g : 1e-6f);
+    return v > 1e-3f ? v : 1e-3f;
+}
+
 /* A lens wide open spreads red and blue of a bright sky into the twigs before it, green hardly:
  * they come out violet. What the light around explains of it is taken off red and blue, green
  * stays. Left alone is violet that stray light does not explain, with what lies around it (a
@@ -877,6 +889,97 @@ API int klar_violet(const float *img, float *out, int fh, int fw, const float *w
             blue = blue < most - off ? blue : most - off;
             blue = (blue > 0 ? blue : 0) * off / (e[o] + 1e-6f);
             v[0] -= off / wb[0], v[2] -= (off + blue) / wb[2];
+        }
+    free(m);
+    return 0;
+}
+
+/* What is left then is a seam of a few pixels beside bright edges, red and blue for themselves.
+ * It is told by the same dark ground a little further away, where no light from beside falls:
+ * only what exceeds the colour there goes, no more than the light around explains, where most
+ * of the dark rims around have it, and not near strong colour. The arguments are klar_violet's. */
+#define RIM 8    /* pixels from something bright */
+#define FIELD 20 /* pixels, how far from there dark ground tells its colour */
+API int klar_seam(const float *img, float *out, int fh, int fw, const float *wb, int around, int y0, int y1, int x0, int x1) {
+    const int a = y0 - around < 0 ? 0 : (y0 - around) / CELL * CELL, b = x0 - around < 0 ? 0 : (x0 - around) / CELL * CELL;
+    const int h = (y1 + around < fh ? y1 + around : fh) - a, w = (x1 + around < fw ? x1 + around : fw) - b;
+    const int ny = (h + CELL - 1) / CELL, nx = (w + CELL - 1) / CELL;
+    const size_t n = (size_t)h * w, nc = (size_t)ny * nx;
+    float *m = malloc((8 * n + (size_t)(h + 2 * FIELD) * (w + 2 * FIELD) + 9 * nc + (size_t)(ny + 2 * GUARD) * (nx + 2 * GUARD)) * sizeof(float));
+    if (!m) return -1;
+    float *l = m, *white = l + n, *stray = white + n, *edge = stray + n, *rim = edge + n, *ground = rim + n, *fine = ground + n, *q = fine + n, *t = q + n;
+    float *far = t + (size_t)(h + 2 * FIELD) * (w + 2 * FIELD), *calm = far + 4 * nc, *often = calm + nc, *wide = often + 3 * nc, *tc = wide + nc;
+    float brightest = 0;
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++) {
+            const float *v = img + 3 * ((size_t)(a + y) * fw + b + x);
+            const float r = v[0] * wb[0], g = v[1], u = v[2] * wb[2], low = r < u ? r : u, high = r > u ? r : u;
+            const size_t o = (size_t)y * w + x;
+            const float s = (r + 2 * g + u) / 4, k = low < g ? low : g;
+            l[o] = s > 0 ? s : 0, white[o] = k < 0 ? 0 : k > 1 ? 1 : k, ground[o] = (high > g ? high : g) - (low < g ? low : g);
+            if (white[o] > brightest) brightest = white[o];
+        }
+    for (int y = y0; y < y1; y++) memcpy(out + 3 * ((size_t)y * fw + x0), img + 3 * ((size_t)y * fw + x0), 3 * (x1 - x0) * sizeof(float));
+    if (brightest <= 0.005f) { /* nothing bright enough */
+        free(m);
+        return 0;
+    }
+    soften(white, stray, t, h, w, 3);
+    soften(white, q, t, h, w, 1.5f);
+    most_near(q, edge, t, h, w, RIM);
+    for (size_t o = 0; o < n; o++) {
+        edge[o] = brighter(edge[o], l[o], 1, 2) * ramp(edge[o], 0.005f, 0.02f);
+        q[o] = ground[o] - 0.25f * stray[o] * edge[o]; /* colour that stray light does not explain */
+    }
+    soften(q, rim, t, h, w, 3), soften(l, fine, t, h, w, 3);
+    for (int cy = 0; cy < ny; cy++)
+        for (int cx = 0; cx < nx; cx++) {
+            const size_t o = (size_t)cy * CELL * w + cx * CELL;
+            wide[(size_t)cy * nx + cx] = ramp(rim[o] / (fine[o] + 0.002f), 0.3f, 0.5f);
+        }
+    most_near(wide, often, tc, ny, nx, GUARD), soften(often, calm, tc, ny, nx, 3);
+    soften(white, fine, t, h, w, 1);
+    most_near(fine, rim, t, h, w, 3);
+    most_near(fine, q, t, h, w, 6);
+    most_near(q, fine, t, h, w, FIELD);
+    for (size_t o = 0; o < n; o++) {
+        rim[o] = edge[o] > 0 ? edge[o] * brighter(rim[o], l[o], 1, 2) : 0;
+        /* dark ground that belongs to something bright, but lies out of its light */
+        ground[o] = (1 - brighter(q[o], l[o], 0.5f, 1)) * brighter(fine[o], l[o], 1, 2);
+    }
+    for (int c = 0; c < 4; c++) {
+        for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++) {
+                const size_t o = (size_t)y * w + x;
+                q[o] = ground[o] * (c < 3 ? img[3 * ((size_t)(a + y) * fw + b + x) + c] * wb[c] : 1);
+            }
+        to_cells(q, wide, h, w, ny, nx), soften(wide, far + c * nc, tc, ny, nx, 3);
+    }
+    for (int c = 0; c < 3; c++) { /* how many of the dark rims around have too much red, blue */
+        for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++) {
+                const size_t o = (size_t)y * w + x;
+                q[o] = rim[o];
+                if (c == 1 || rim[o] <= 0) continue;
+                const float *v = img + 3 * ((size_t)(a + y) * fw + b + x);
+                q[o] *= ramp((v[c] * wb[c] - ground_colour(far, c, nc, ny, nx, y, x) * v[1]) / (l[o] + 1e-4f), 0.01f, 0.03f);
+            }
+        to_cells(q, wide, h, w, ny, nx), soften(wide, often + c * nc, tc, ny, nx, 5);
+    }
+    for (size_t o = 0; o < nc; o++)
+        for (int c = 0; c < 3; c += 2) often[c * nc + o] = ramp(often[c * nc + o] / (often[nc + o] + 0.01f), 0.25f, 0.5f);
+    for (int y = y0 - a; y < y1 - a; y++)
+        for (int x = x0 - b; x < x1 - b; x++) {
+            const size_t o = (size_t)y * w + x;
+            const float most = STRAY * stray[o] * edge[o];
+            if (most <= 0) continue;
+            const float sure = ramp(from_cells(far + 3 * nc, ny, nx, y, x), 0.02f, 0.08f) * (1 - from_cells(calm, ny, nx, y, x));
+            if (sure <= 0) continue;
+            float *v = out + 3 * ((size_t)(a + y) * fw + b + x);
+            for (int c = 0; c < 3; c += 2) {
+                const float e = v[c] * wb[c] - ground_colour(far, c, nc, ny, nx, y, x) * v[1];
+                if (e > 0) v[c] -= (e < most ? e : most) * sure * from_cells(often + c * nc, ny, nx, y, x) / wb[c];
+            }
         }
     free(m);
     return 0;

@@ -996,6 +996,38 @@ class Violet(unittest.TestCase):
         part, a = native.violet(img[880:1180, 900:1300], self.WB), native.AROUND
         np.testing.assert_allclose(part[a:-a, a:-a], native.violet(img, self.WB)[880 + a : 1180 - a, 900 + a : 1300 - a], atol=1e-6)
 
+    def print_(self, ground=(0.045, 0.04, 0.042)):
+        """White bars on a dark, warm case, a seam of red and blue beside them."""
+        yy, xx = np.mgrid[:600, :800].astype(np.float32)
+        white = ((np.abs(yy % 150 - 75) < 12) & (xx > 200) & (xx < 600)).astype(np.float32)
+        seam = np.maximum(native.smooth(white, 2.0), white)
+        ground = np.float32(ground)
+        clean = ground + white[..., None] * (0.7 - ground)
+        img = clean + (1 - white[..., None]) * seam[..., None] * np.float32([0.05, 0, 0.03])
+        return img / (self.WB / self.WB[1]), clean / (self.WB / self.WB[1]), white > 0
+
+    def test_a_seam_goes_and_the_colour_of_the_case_stays(self):
+        img, clean, white = self.print_()
+        got = native.seam(img, 2 * self.WB)
+        np.testing.assert_array_equal(got[..., 1], img[..., 1])
+        np.testing.assert_allclose(got[white], img[white], atol=1e-6)
+        for c in (0, 2):
+            before, after = (np.abs(v - clean)[..., c][~white] for v in (img, got))
+            self.assertGreater(before.max(), 0.005)
+            self.assertLess(after.sum(), 0.15 * before.sum())
+        np.testing.assert_allclose(native.seam(clean, self.WB), clean, atol=2e-4)  # nothing to take, nothing taken
+
+    def test_a_seam_beside_strong_colour_stays(self):
+        img, _, white = self.print_((0.08, 0.03, 0.09))
+        np.testing.assert_allclose(native.seam(img, self.WB), img, atol=1e-3)
+
+    def test_tiles_of_the_seam_do_not_show(self):
+        img = np.tile(self.print_()[0], (2, 2, 1))
+        part, a = native.seam(img[840:1180, 840:1340], self.WB), native.AROUND
+        whole = native.seam(img, self.WB)
+        self.assertGreater(np.abs(whole - img).max(), 0.005)
+        np.testing.assert_allclose(part[a:-a, a:-a], whole[840 + a : 1180 - a, 840 + a : 1340 - a], atol=1e-6)
+
     def test_the_preview_shows_what_the_file_gets(self):
         img, _ = self.twigs()
         for lens_on in (True, False):

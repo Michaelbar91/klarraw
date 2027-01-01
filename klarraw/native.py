@@ -253,24 +253,33 @@ def settle(x, img, cfa, a, b, wb, base, sigma):
     return out
 
 
-AROUND = 96  # pixels that `violet` looks beyond the ones it changes
+AROUND = 128  # pixels that `violet` and `seam` look beyond the ones they change
 
 
-def violet(img, wb):
-    """`img` without the light that a lens strews into dark places beside bright ones: it turns
-    twigs before the sky violet. Its first pixel lies on a multiple of 4 of the whole picture."""
+def _beside(name, img, wb):
     h, w = img.shape[:2]
     img, out = np.ascontiguousarray(img, np.float32), np.empty((h, w, 3), np.float32)
     wb, n = np.ascontiguousarray(np.asarray(wb) / wb[1], np.float32), 1024
 
     def work(at):
         y, x = at
-        if _lib.klar_violet(_p(img, C.c_float), _p(out, C.c_float), h, w, _p(wb, C.c_float), AROUND, y, min(y + n, h), x, min(x + n, w)):
+        if getattr(_lib, name)(_p(img, C.c_float), _p(out, C.c_float), h, w, _p(wb, C.c_float), AROUND, y, min(y + n, h), x, min(x + n, w)):
             raise MemoryError
 
     with ThreadPoolExecutor(WORKERS) as pool:
         list(pool.map(work, [(y, x) for y in range(0, h, n) for x in range(0, w, n)]))
     return out
+
+
+def violet(img, wb):
+    """`img` without the light that a lens strews into dark places beside bright ones: it turns
+    twigs before the sky violet. Its first pixel lies on a multiple of 4 of the whole picture."""
+    return _beside("klar_violet", img, wb)
+
+
+def seam(img, wb):
+    """`img`, after `violet`, without the narrow seam in red or blue that stays beside bright edges."""
+    return _beside("klar_seam", img, wb)
 
 
 def lens(img, start, region, shape, warp, gain, soft, dark, near=None, wb=(1, 1, 1), shift=(0, 0, 0, 0)):
