@@ -937,17 +937,22 @@ class Fringes(unittest.TestCase):
         """Its preview showed fringes that the finished picture did not have."""
         warp = np.ones((3, 513))
         warp[0], warp[2] = 1.0006, 0.9994
-        clean = np.repeat(self.picture[..., 1:2], 3, 2)
-        f = SimpleNamespace(**vars(self.frame), wb=np.ones(3), iso=100, crop=(0, 0, 1500, 2000), fringes={"klarraw2": ((0, 0, 2, 0, 1),) * 2},
+        f = SimpleNamespace(**vars(self.frame), wb=np.ones(3), iso=100, crop=(0, 0, 1500, 2000), fringes={},
                             lens=lens.Lens(warp, np.ones(513), (1500, 2000)))  # fmt: skip
+        found = lambda _, clean=None: ((0, 0, 2, 0, 1),) * 2 if clean is None else (None, None)
         told = {}
-        for model in ("klarraw2", "klarraw3"):
-            f.fringes.pop("klarraw3", None)
-            for name, view in (("part", (0, 0, 300, 400)), ("whole", None)):
-                with mock.patch.object(pipeline, "denoise", lambda *a: (told.__setitem__((model, name), a[6]), (clean, model, 0))[1]):
-                    with mock.patch.object(pipeline, "darkest", lambda _: 0):
-                        pipeline.develop(f, pipeline.Settings.of({"model": model}), view, clean=None if view else clean)
+
+        def denoise(frame, settings, region, progress, stop, clean, apart):
+            told[settings.model, "part" if region else "whole"] = apart
+            return self.picture, settings.model, 0
+
+        with mock.patch.multiple(pipeline, denoise=denoise, darkest=lambda _: 0), mock.patch.object(pipeline.texture, "fringes", found):
+            for model in ("klarraw2", "klarraw3"):
+                st = pipeline.Settings.of({"model": model})
+                pipeline.develop(f, st, (0, 0, 300, 400))
+                pipeline.develop(f, st, clean=self.picture)
         self.assertIsNotNone(told["klarraw2", "part"])
+        self.assertIsNotNone(told["klarraw2", "whole"])
         self.assertIsNone(told["klarraw3", "part"])
         self.assertIsNone(told["klarraw3", "whole"])
 
