@@ -565,6 +565,7 @@ API int klar_lens(const float *in, const float *soft, int ih, int iw, int iy, in
 #define CELL 4      /* pixels */
 #define STEP 2.0f   /* stops within 5 x 5 cells from which a place counts as an edge */
 #define BRAKE 16.0f /* how far a difference must stand above the noise */
+#define MOST 0.3f   /* of an area's light, the farthest its colour is moved */
 
 static void blur_cells(const float *in, float *out, float *t, int ny, int nx, const float *k, int r) {
     for (int y = 0; y < ny; y++) {
@@ -678,6 +679,8 @@ API int klar_settle(const float *x, const float *img, float *out, int h, int w, 
         if (!any) continue;
         for (int c = 0; c < 9; c++) blur_cells(g + c * n, f + c * n, t, ny, nx, c < 6 ? kw : kn, c < 6 ? rw : rn);
         float *pr = put + 2 * n * i, *pb = pr + n;
+        /* near black, chance finds colours as strong as the light itself */
+        const float top = MOST * fmaxf(exp2f((float)(i0 + i)) - base, 1e-7f);
         for (size_t o = 0; o < n; o++) {
             float d[3], u[3];
             for (int c = 0; c < 3; c++) {
@@ -686,7 +689,8 @@ API int klar_settle(const float *x, const float *img, float *out, int h, int w, 
             }
             const float r = d[0] - d[1], e = d[2] - d[1], z = r * r + e * e, v = BRAKE * (u[0] + u[2] + 2 * u[1]);
             const float take = z * z / (z * z + v * v + 1e-20f) * (f[n + o] / (f[n + o] + 2e-3f));
-            pr[o] = r * take, pb[o] = e * take;
+            const float far = z / (top * top), held = take / sqrtf(sqrtf(1 + far * far));
+            pr[o] = r * held, pb[o] = e * held;
         }
     }
     for (int y = r0 * CELL; y < r1 * CELL && y < h; y++) {

@@ -78,6 +78,9 @@ def outcome():
     return "cpu", ""
 
 
+AROUND = 80  # pixels
+
+
 def run(frame, model, region=None, threads=0, progress=None, stop=lambda: False, device="cpu"):
     """Denoise `region` (y0, x0, h, w) of the frame, or all of it -> float32 h x w x 3,
     camera RGB in the frame's units, no white balance."""
@@ -91,8 +94,16 @@ def run(frame, model, region=None, threads=0, progress=None, stop=lambda: False,
         ("gain", "bayer"): _gain_bayer,
         ("gain", "xtrans"): _gain_linear,
     }[models.MODELS[model]["engine"], frame.kind]
-    out = fn(frame, s, region, progress or (lambda d, t: None), stop)
-    return settle(frame, out, region) if models.MODELS[model].get("settle") else out
+    progress = progress or (lambda d, t: None)
+    if not models.MODELS[model].get("settle"):
+        return fn(frame, s, region, progress, stop)
+    # a cut-out needs its surroundings for the colour, on the same cells as the whole picture
+    y, x, h, w = region
+    y0, x0 = (max(0, v - AROUND) // 12 * 12 for v in (y, x))
+    y1, x1 = min(frame.shape[0], y + h + AROUND), min(frame.shape[1], x + w + AROUND)
+    wide = y0, x0, y1 - y0, x1 - x0
+    out = settle(frame, fn(frame, s, wide, progress, stop), wide)
+    return out if wide == region else out[y - y0 : y - y0 + h, x - x0 : x - x0 + w]
 
 
 def settle(frame, img, region):

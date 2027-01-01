@@ -1033,6 +1033,30 @@ class OwnNetwork(unittest.TestCase):
         got = engines.settle(f, light, (0, 0, 600, 800))
         self.assertLess((got - light)[40:-40, 40:-40].std((0, 1)).max(), 0.004 * 0.01)  # followed blindly: 0.034
 
+    def test_near_black_the_colour_moves_only_so_far(self):
+        light = np.full((600, 800, 3), 0.0004, np.float32)
+        light[250:350, 350:450, 2] = 0.002  # five times its light, by chance
+        f = self.frame("bayer", light)
+        f.wb, f.a, f.b = np.ones(3), np.full(3, 1e-7), np.full(3, 1e-12)
+        got = engines.settle(f, np.full_like(light, 0.0004), (0, 0, 600, 800))[300, 400, 2] / 0.0004
+        self.assertTrue(1.1 < got < 1.7, got)  # both rounds; without the limit: 5.1
+
+    def test_a_cut_out_has_the_colour_of_the_whole(self):
+        rng = np.random.default_rng(5)
+        light = np.repeat(np.repeat(rng.uniform(0.1, 0.2, (15, 20, 3)), 40, 0), 40, 1).astype(np.float32)
+        f = self.frame("bayer", light)
+        f.wb = np.ones(3)
+
+        def network(f, s, region, progress, stop):
+            y, x, h, w = region
+            return np.repeat(light[y : y + h, x : x + w, 1:2], 3, 2)
+
+        with mock.patch.object(engines, "session"), mock.patch.object(engines, "_klar", network):
+            whole = engines.run(f, "klarraw3")
+            for y, x in ((130, 211), (0, 0), (400, 600)):
+                part = engines.run(f, "klarraw3", (y, x, 200, 200))
+                np.testing.assert_allclose(part, whole[y : y + 200, x : x + 200], rtol=0.02)
+
     def test_only_offered_once_its_file_is_there(self):
         with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, KLARRAW_DATA=d):
             self.assertNotIn("klarraw2", [m["id"] for m in models.status()])
