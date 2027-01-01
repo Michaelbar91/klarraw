@@ -1,6 +1,7 @@
 /* KlarRaw native helpers. GPL-3.0-or-later.
  * - klar_block_stats: per-block mean and noise residual (after greycard's estimate_noise)
  * - klar_hot_pixels:  isolated hot photosites, any CFA with a period of up to 6
+ * - klar_settle:      colour of areas as the sensor saw it, after denoising
  * - klar_ljpeg:       lossless JPEG (SOF3, predictor 1, 3 components, 16 bit) for DNG tiles
  */
 #include <stddef.h>
@@ -556,5 +557,165 @@ API int klar_lens(const float *in, const float *soft, int ih, int iw, int iy, in
             for (int c = 0; c < 3; c++) o[c] *= g;
         }
     free(K);
+    return 0;
+}
+
+/* ---- colour of areas ----------------------------------------------------- */
+
+#define CELL 4      /* pixels */
+#define STEP 2.0f   /* stops within 5 x 5 cells from which a place counts as an edge */
+#define BRAKE 16.0f /* how far a difference must stand above the noise */
+
+static void blur_cells(const float *in, float *out, float *t, int ny, int nx, const float *k, int r) {
+    for (int y = 0; y < ny; y++) {
+        const float *a = in + (size_t)y * nx;
+        float *b = t + (size_t)y * nx;
+        for (int x = 0; x < nx; x++) b[x] = k[0] * a[x];
+        for (int i = 1; i <= r; i++) {
+            for (int x = i; x < nx; x++) b[x] += k[i] * a[x - i];
+            for (int x = 0; x < nx - i; x++) b[x] += k[i] * a[x + i];
+        }
+    }
+    for (int y = 0; y < ny; y++) {
+        float *b = out + (size_t)y * nx;
+        memset(b, 0, nx * sizeof(float));
+        for (int i = -r; i <= r; i++) {
+            if (y + i < 0 || y + i >= ny) continue;
+            const float *a = t + (size_t)(y + i) * nx;
+            const float q = k[i < 0 ? -i : i];
+            for (int x = 0; x < nx; x++) b[x] += q * a[x];
+        }
+    }
+}
+
+static int bell(float s, float *k) {
+    const int r = (int)(3 * s + 1);
+    float sum = 0;
+    for (int i = 0; i <= r; i++) sum += (i ? 2 : 1) * (k[i] = expf(-0.5f * i * i / (s * s)));
+    for (int i = 0; i <= r; i++) k[i] /= sum;
+    return r;
+}
+
+/* Rows of cells [r0, r1): red and blue of the denoised picture shifted against green so that the
+ * mean colour of an area is that of the sensor data x. Each stop of brightness goes by itself,
+ * hard edges hardly count (the lens's fringes sit there), and what noise explains stays. */
+API int klar_settle(const float *x, const float *img, float *out, int h, int w, const uint8_t *cfa,
+                    const float *a, const float *b, const float *wb, float base, float sigma, int r0, int r1) {
+    float kw[64], kn[64];
+    const float s = sigma / CELL, share = 1 / (4 * 3.14159265f * s * s * CELL * CELL);
+    const int rw = bell(s, kw), rn = bell(s / sqrtf(2), kn), all = (h + CELL - 1) / CELL, nx = (w + CELL - 1) / CELL;
+    const int c0 = r0 - rw - 1 < 0 ? 0 : r0 - rw - 1, c1 = r1 + rw + 1 > all ? all : r1 + rw + 1;
+    const int e0 = c0 - 2 < 0 ? 0 : c0 - 2, e1 = c1 + 2 > all ? all : c1 + 2; /* the edges look further */
+    const int ny = c1 - c0, rows = (c1 * CELL < h ? c1 * CELL : h) - c0 * CELL;
+    const size_t n = (size_t)ny * nx, ne = (size_t)(e1 - e0) * nx, np = (size_t)rows * w;
+    float *m = malloc((np + 3 * ne + 19 * n) * sizeof(float));
+    if (!m) return -1;
+    float *l = m, *mean = l + np, *lo = mean + ne, *hi = lo + ne, *flat = hi + ne, *g = flat + n, *f = g + 9 * n;
+    float *t = NULL, *put = NULL;
+    float least = 1e9f, most = -1e9f;
+    for (int cy = e0; cy < e1; cy++)
+        for (int cx = 0; cx < nx; cx++) {
+            float sum = 0, mn = 1e9f, mx = -1e9f;
+            int k = 0;
+            for (int y = cy * CELL; y < (cy + 1) * CELL && y < h; y++)
+                for (int q = cx * CELL; q < (cx + 1) * CELL && q < w; q++) {
+                    const float *v = img + 3 * ((size_t)y * w + q);
+                    float e = (v[0] * wb[0] + 2 * v[1] + v[2] * wb[2]) / 4;
+                    e = log2f((e > 0 ? e : 0) + base);
+                    if (cy >= c0 && cy < c1) l[(size_t)(y - c0 * CELL) * w + q] = e;
+                    sum += e, k++;
+                    if (e < mn) mn = e;
+                    if (e > mx) mx = e;
+                }
+            const size_t o = (size_t)(cy - e0) * nx + cx;
+            mean[o] = sum / k, lo[o] = mn, hi[o] = mx;
+            if (cy >= c0 && cy < c1) {
+                if (mn < least) least = mn;
+                if (mx > most) most = mx;
+            }
+        }
+    for (int cy = c0; cy < c1; cy++)
+        for (int cx = 0; cx < nx; cx++) {
+            float mn = 1e9f, mx = -1e9f;
+            for (int y = cy - 2 < e0 ? e0 : cy - 2; y <= cy + 2 && y < e1; y++)
+                for (int q = cx - 2 < 0 ? 0 : cx - 2; q <= cx + 2 && q < nx; q++) {
+                    const float e = mean[(size_t)(y - e0) * nx + q];
+                    if (e < mn) mn = e;
+                    if (e > mx) mx = e;
+                }
+            const float q = (mx - mn) / STEP;
+            flat[(size_t)(cy - c0) * nx + cx] = 1 / (1 + q * q * q * q);
+        }
+    const int i0 = (int)floorf(least), levels = (int)ceilf(most) - i0 + 1;
+    t = malloc(n * sizeof(float));
+    put = calloc(2 * n * levels, sizeof(float));
+    if (!t || !put) {
+        free(m), free(t), free(put);
+        return -1;
+    }
+    for (int i = 0; i < levels; i++) {
+        int any = 0;
+        memset(g, 0, 9 * n * sizeof(float));
+        for (int cy = c0; cy < c1; cy++)
+            for (int cx = 0; cx < nx; cx++) {
+                const size_t o = (size_t)(cy - c0) * nx + cx, e = (size_t)(cy - e0) * nx + cx;
+                if (hi[e] <= i0 + i - 1 || lo[e] >= i0 + i + 1) continue;
+                float k[3] = {0}, d[3] = {0}, u[3] = {0};
+                for (int y = cy * CELL; y < (cy + 1) * CELL && y < h; y++)
+                    for (int q = cx * CELL; q < (cx + 1) * CELL && q < w; q++) {
+                        const size_t p = (size_t)y * w + q;
+                        const float z = 1 - fabsf(l[p - (size_t)c0 * CELL * w] - (i0 + i));
+                        if (z <= 0 || x[p] >= 0.95f) continue;
+                        const int c = cfa[(y % PERIOD) * PERIOD + q % PERIOD];
+                        const float v = img[3 * p + c];
+                        k[c] += z, d[c] += z * (x[p] - v), u[c] += z * z * (a[c] * (v > 0 ? v : 0) + b[c]);
+                    }
+                const float r = flat[o] / (CELL * CELL);
+                for (int c = 0; c < 3; c++)
+                    g[c * n + o] = k[c] * r, g[(3 + c) * n + o] = d[c] * r, g[(6 + c) * n + o] = u[c] * r * flat[o];
+                any = 1;
+            }
+        if (!any) continue;
+        for (int c = 0; c < 9; c++) blur_cells(g + c * n, f + c * n, t, ny, nx, c < 6 ? kw : kn, c < 6 ? rw : rn);
+        float *pr = put + 2 * n * i, *pb = pr + n;
+        for (size_t o = 0; o < n; o++) {
+            float d[3], u[3];
+            for (int c = 0; c < 3; c++) {
+                const float q = wb[c] / (f[c * n + o] + 1e-4f);
+                d[c] = f[(3 + c) * n + o] * q, u[c] = f[(6 + c) * n + o] * share * q * q;
+            }
+            const float r = d[0] - d[1], e = d[2] - d[1], z = r * r + e * e, v = BRAKE * (u[0] + u[2] + 2 * u[1]);
+            const float take = z * z / (z * z + v * v + 1e-20f) * (f[n + o] / (f[n + o] + 2e-3f));
+            pr[o] = r * take, pb[o] = e * take;
+        }
+    }
+    for (int y = r0 * CELL; y < r1 * CELL && y < h; y++) {
+        float fy = (y + 0.5f) / CELL - 0.5f;
+        fy = fy < 0 ? 0 : fy > all - 1 ? all - 1 : fy;
+        const int y0 = (int)fy, y1 = y0 + 1 < all ? y0 + 1 : y0;
+        const size_t ya = (size_t)(y0 - c0) * nx, yb = (size_t)(y1 - c0) * nx;
+        fy -= y0;
+        for (int q = 0; q < w; q++) {
+            const size_t p = (size_t)y * w + q;
+            float fx = (q + 0.5f) / CELL - 0.5f, shift[2] = {0};
+            fx = fx < 0 ? 0 : fx > nx - 1 ? nx - 1 : fx;
+            const int x0 = (int)fx, x1 = x0 + 1 < nx ? x0 + 1 : x0;
+            fx -= x0;
+            const float e = l[p - (size_t)c0 * CELL * w];
+            for (int i = (int)floorf(e); i <= (int)floorf(e) + 1; i++) {
+                const float z = 1 - fabsf(e - i);
+                if (z <= 0 || i - i0 >= levels) continue;
+                for (int c = 0; c < 2; c++) {
+                    const float *v = put + 2 * n * (i - i0) + c * n;
+                    shift[c] += z * ((1 - fy) * ((1 - fx) * v[ya + x0] + fx * v[ya + x1]) +
+                                     fy * ((1 - fx) * v[yb + x0] + fx * v[yb + x1]));
+                }
+            }
+            out[3 * p] = img[3 * p] + shift[0] / wb[0];
+            out[3 * p + 1] = img[3 * p + 1];
+            out[3 * p + 2] = img[3 * p + 2] + shift[1] / wb[2];
+        }
+    }
+    free(m), free(t), free(put);
     return 0;
 }

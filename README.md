@@ -57,6 +57,9 @@ A7R IV und A9 III. Die ursprünglichen Modelle bleiben die Vorgabe.
 bisher nicht veröffentlicht. Wer die Datei `klarraw2.onnx` hat, legt sie in den Ordner `models` der Ablage (Docker:
 `/daten/models`) und lädt die Seite neu, dann erscheint es in der Auswahl.
 
+**KlarRaw 3** (`klarraw3.onnx`, ebenso nur als Datei) hat zusätzlich gelernt, Farbsäume des Objektivs wegzunehmen. Danach
+gleicht KlarRaw die Farbe der Flächen wieder an die Sensordaten an.
+
 Unter „Vergleich“ rechnet KlarRaw denselben Ausschnitt mit allen geladenen Modellen.
 Ziehen in einem Bild verschiebt alle gemeinsam.
 

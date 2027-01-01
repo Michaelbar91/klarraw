@@ -35,7 +35,7 @@ GATE = {"gain": (0.05, 0.35), "greycard": (0.3, 2.0)}
 # as well: small lettering gets easier to read. With more noise than NOISY (its rise with the level,
 # in the luma) more and more false stripes would be sharpened too: the gate goes back to the one
 # above. A Sony A1 is there from ISO 6400 to 12800, so a camera with less noise a stop later.
-FAINT = {"klarraw1-fein": (0.07, 1.0), "klarraw2": (0.07, 1.0)}
+FAINT = {"klarraw1-fein": (0.07, 1.0), "klarraw2": (0.07, 1.0), "klarraw3": (0.07, 1.0)}
 NOISY = (0.0007, 0.0014)
 
 

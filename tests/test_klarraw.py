@@ -1003,6 +1003,36 @@ class OwnNetwork(unittest.TestCase):
                 got = engines._klar(f, net, (0, 0, 700, 900), lambda *a: None, lambda: False).mean()
             self.assertTrue(low < got < high, (name, got))
 
+    def test_areas_come_back_to_the_colour_of_the_sensor(self):
+        """KlarRaw 3: a tint of a dark area goes, a fringe taken away at a hard edge stays away."""
+        rng = np.random.default_rng(3)
+        true = np.broadcast_to(np.float32([0.02, 0.03, 0.02]), (600, 800, 3)).copy()
+        true[:, 400:] *= 20
+        for kind in ("bayer", "xtrans"):
+            seen = true.copy()
+            seen[:, 398:402, 0] *= 1.5  # the lens's fringe, in the raw data only
+            f = self.frame(kind, seen)
+            f.wb = np.array([1.5, 1.0, 1.5])
+            f.a, f.b = np.full(3, 1e-5), np.full(3, 1e-8)
+            f.x = (f.x + rng.normal(0, 1, f.shape) * np.sqrt(1e-5 * f.x + 1e-8)).astype(np.float32)
+            tinted = true.copy()
+            tinted[:, :400, 0] *= 1.1
+            got = engines.settle(f, tinted, (0, 0, 600, 800))
+            np.testing.assert_array_equal(got[..., 1], tinted[..., 1])
+            np.testing.assert_allclose(got[50:-50, 50:360, 0].mean(), 0.02, rtol=0.005)
+            self.assertLess(np.abs(got[50:-50, 396:404, 0] / true[50:-50, 396:404, 0] - 1).max(), 0.06)
+            part = engines.settle(f, tinted[101:501, 53:753], (101, 53, 400, 700))
+            np.testing.assert_allclose(part[90:-90, 90:-90], got[191:411, 143:663], rtol=0.01)
+
+    def test_noise_alone_moves_no_colour(self):
+        light = np.full((600, 800, 3), 0.01, np.float32)
+        f = self.frame("bayer", light)
+        f.wb = np.array([2.0, 1.0, 1.7])
+        f.a, f.b = np.full(3, 2e-3), np.full(3, 1e-6)
+        f.x = (f.x + np.random.default_rng(4).normal(0, np.sqrt(2e-5 + 1e-6), f.shape)).astype(np.float32)
+        got = engines.settle(f, light, (0, 0, 600, 800))
+        self.assertLess((got - light)[40:-40, 40:-40].std((0, 1)).max(), 0.004 * 0.01)  # followed blindly: 0.034
+
     def test_only_offered_once_its_file_is_there(self):
         with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, KLARRAW_DATA=d):
             self.assertNotIn("klarraw2", [m["id"] for m in models.status()])
@@ -1014,6 +1044,7 @@ class OwnNetwork(unittest.TestCase):
             mine = next(m for m in models.status() if m["id"] == "klarraw2")
             self.assertEqual((mine["ready"], mine["mb"]), (True, 3))
             server.loaded(["klarraw2"])
+            self.assertNotIn("klarraw3", [m["id"] for m in models.status()])
 
     def test_the_device_test_keeps_to_what_the_network_knows(self):
         x = devices.sample((1, 7, 256, 256))

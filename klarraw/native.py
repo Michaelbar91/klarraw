@@ -233,6 +233,26 @@ def align(img, start, shape, tilt, shift, near, wb):
     return out
 
 
+def settle(x, img, cfa, a, b, wb, base, sigma):
+    """`img` with the colour of its areas laid onto the mosaic `x`; green stays as it is."""
+    h, w = x.shape
+    x, img = np.ascontiguousarray(x, np.float32), np.ascontiguousarray(img, np.float32)
+    out = np.empty_like(img)
+    n = PERIOD // cfa.shape[0]
+    cfa = np.ascontiguousarray(np.tile(cfa, (n, n)), np.uint8)
+    a, b, wb = (np.ascontiguousarray(v, np.float32) for v in (a, b, np.asarray(wb) / wb[1]))
+
+    def work(r):
+        if _lib.klar_settle(
+            _p(x, C.c_float), _p(img, C.c_float), _p(out, C.c_float), h, w, _p(cfa, C.c_uint8), _p(a, C.c_float),
+            _p(b, C.c_float), _p(wb, C.c_float), C.c_float(base), C.c_float(sigma), *r,
+        ):  # fmt: skip
+            raise MemoryError
+
+    _strips(work, (h + 3) // 4)
+    return out
+
+
 def lens(img, start, region, shape, warp, gain, soft, dark, near=None, wb=(1, 1, 1), shift=(0, 0, 0, 0)):
     """The cut-out `region` (y, x, h, w) of a corrected picture of `shape`; `img` is the part of
     the uncorrected one that begins at `start`, `soft` its coarse part or None."""

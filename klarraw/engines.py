@@ -91,7 +91,23 @@ def run(frame, model, region=None, threads=0, progress=None, stop=lambda: False,
         ("gain", "bayer"): _gain_bayer,
         ("gain", "xtrans"): _gain_linear,
     }[models.MODELS[model]["engine"], frame.kind]
-    return fn(frame, s, region, progress or (lambda d, t: None), stop)
+    out = fn(frame, s, region, progress or (lambda d, t: None), stop)
+    return settle(frame, out, region) if models.MODELS[model].get("settle") else out
+
+
+def settle(frame, img, region):
+    """Areas in the colour the sensor saw: a network that takes the lens's fringes away tints
+    the dark things beside them. First coarse, then fine; the fringes themselves stay away."""
+    y, x, h, w = region
+    n = frame.cfa.shape[0]
+    cfa = np.roll(frame.cfa, (-(y % n), -(x % n)), (0, 1))
+    wb = frame.wb / frame.wb[1]
+    for sigma in (24, 8):
+        v = img[::8, ::8]
+        light = np.maximum((v[..., 0] * wb[0] + 2 * v[..., 1] + v[..., 2] * wb[2]) / 4, 0)
+        base = max(float(np.quantile(light, 0.05)) / 10, 2e-4)
+        img = native.settle(frame.x[y : y + h, x : x + w], img, cfa, frame.a, frame.b, wb, base, sigma)
+    return img
 
 
 def _each(s, jobs):
