@@ -30,6 +30,8 @@ FILES = {
     "klarraw1-ruhig-bayer.onnx": (_KR + "klarraw1-ruhig-bayer.onnx", 117179234, "ff62fc45b0d6599f243cba0d51c24a2686b77b666bc487a94a09e8e5bb76d599"),
     "klarraw2.onnx": ("", 0, ""),  # not published: whoever has the file lays it into the folder of the models
     "klarraw3.onnx": ("", 0, ""),  # the same
+    "schaerfen-natuerlich.onnx": ("", 0, ""),
+    "schaerfen-stark.onnx": ("", 0, ""),
     "nerve-x2.onnx": (_NERVE + "2x_NERVE_1x3xHxW_fp32_op20.onnx", 7145533, "a499bc54cb9d442a94f63fab201de61c72b32bf88bab6dffffbd5abbb43cb5f7"),
     "nerve-x4.onnx": (_NERVE + "4x_NERVE_1x3xHxW_fp32_op20.onnx", 7228477, "eeecdc430db756f36096b110ee275d860feab6b5c036a7c94e55c82d2d01b616"),
     "mosr-x4.onnx": (_PH + "4xNomos2_hq_mosr/4xNomos2_hq_mosr_fp32.onnx", 17288863, "f31fde6bd0e3475759aa5677d37b43b4e660d75e3629cd096bbc590feb746808"),
@@ -103,6 +105,12 @@ MODELS = {
         "xtrans": "rawnind.dtmodel|rawdenoise-nind/model_linear.onnx",
         "source": "https://github.com/trougnouf/rawnind_jddc",
     },
+}
+
+# networks that sharpen, by the level of sharpen.LEVELS they stand for
+SHARPENERS = {
+    "net-natural": {"name": "Netz Natürlich", "file": "schaerfen-natuerlich.onnx"},
+    "net-strong": {"name": "Netz Stark", "file": "schaerfen-stark.onnx"},
 }
 
 HIGH = 12800  # above this ISO the fine one of KlarRaw 1 leaves blotches of colour in fabrics
@@ -219,6 +227,19 @@ def status():
             }
         )
     return out
+
+
+def sharpeners():
+    """Those whose file is here."""
+    return [{"id": k, "name": s["name"]} for k, s in SHARPENERS.items() if have(s["file"])]
+
+
+def sharpener(level):
+    """The ONNX of a network that sharpens: bytes."""
+    s = SHARPENERS[level]
+    if not have(s["file"]):
+        raise FileNotFoundError(f"Schärfen „{s['name']}“ braucht die Datei {s['file']} in {model_dir()}")
+    return (model_dir() / s["file"]).read_bytes()
 
 
 def weights(model, kind):

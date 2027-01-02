@@ -957,6 +957,80 @@ class Fringes(unittest.TestCase):
         self.assertIsNone(told["klarraw3", "whole"])
 
 
+class SharpeningNetworks(unittest.TestCase):
+    """engines.sharper around a stand-in for the network."""
+
+    NOISE = (2e-4, 3e-6)
+
+    def network(self, change):
+        seen = []
+
+        def run(_, feed):
+            seen.append(feed["schaerfen"].copy())
+            return [change(feed["schaerfen"][0, 0])[None, None]]
+
+        net = SimpleNamespace(get_inputs=lambda: [SimpleNamespace(name="schaerfen")], run=run)
+        engines._sharpeners.clear()
+        self.addCleanup(engines._sharpeners.clear)
+        for p in (mock.patch.object(engines, "_open", lambda *a: net), mock.patch.object(engines.models, "sharpener", lambda _: b"")):
+            p.start()
+            self.addCleanup(p.stop)
+        return seen
+
+    def picture(self, h=900, w=1300):
+        rng = np.random.default_rng(4)
+        return np.clip(native.smooth(rng.normal(0, 1, (h, w)).astype(np.float32), 1.5) * 0.4 + 0.3, 0, 1)
+
+    @staticmethod
+    def crisper(v):
+        return 0.5 * (v - native.smooth(np.ascontiguousarray(v), 2.0))
+
+    def test_no_change_leaves_the_picture_and_the_noise_is_told(self):
+        seen, lum = self.network(np.zeros_like), self.picture()
+        got = engines.sharper("net-natural", lum, self.NOISE, lambda y, x: y[:, None] + 0.001 * x, (0, 0, 900, 1300))
+        np.testing.assert_allclose(got, lum, atol=2e-6)
+        a, b = self.NOISE
+        s = np.sqrt(0.375 * a * a + b)
+        white = 2 / (np.sqrt(a + s * s) + s)
+        y, x = 300, 500
+        v = 2 * lum[y, x] / (np.sqrt(a * lum[y, x] + s * s) + s) / white
+        first = seen[0][0, :, y + engines.RIM, x + engines.RIM]
+        np.testing.assert_allclose(first, [v, (np.log2(1 / white) + 10) / 10, y + 0.001 * x], rtol=1e-5)
+
+    def test_neither_tiles_nor_cut_outs_show(self):
+        self.network(self.crisper)
+        lum, flat = self.picture(), lambda y, x: 1.0
+        whole = engines.sharper("net-strong", lum, self.NOISE, flat, (0, 0, 900, 1300))
+        self.assertGreater(np.abs(whole - lum).max(), 0.02)
+        part = engines.sharper("net-strong", lum[200:720, 300:1020], self.NOISE, flat, (100, 110, 300, 500))
+        np.testing.assert_allclose(part, whole[300:600, 410:910], atol=2e-6)
+
+    def test_the_preview_shows_what_the_file_gets(self):
+        self.network(self.crisper)
+        img = np.repeat(self.picture()[..., None], 3, 2) * np.float32([0.5, 1, 0.6])
+        f = SimpleNamespace(shape=img.shape[:2], kind="bayer", iso=100, crop=(0, 0, 900, 1300), lens=None, fringes={}, blur=(0.8, 1.2, 99, True),
+                            wb=np.float32([2, 1, 1.7]), a=np.full(3, 1e-4), b=np.full(3, 1e-6), x=img[..., 1], demosaic=lambda _: img)  # fmt: skip
+        st = pipeline.Settings.of({"model": "klarraw3", "sharpen": "net-natural", "strength": "100"})
+
+        def run(frame, model, region, *_):
+            y, x, h, w = region or (0, 0, 900, 1300)
+            return img[y : y + h, x : x + w].copy()
+
+        with mock.patch.object(engines, "run", run):
+            whole = pipeline.develop(f, st, clean=img.copy())[0]
+            part = pipeline.develop(f, st, (310, 420, 300, 400))[0]
+        self.assertGreater(np.abs(whole - img).max(), 0.02)
+        np.testing.assert_allclose(part, whole[310:610, 420:820], atol=1e-3)
+
+    def test_without_its_file_it_is_not_offered(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, KLARRAW_DATA=d):
+            self.assertEqual(engines.models.sharpeners(), [])
+            with self.assertRaisesRegex(FileNotFoundError, "schaerfen-natuerlich.onnx"):
+                engines.models.sharpener("net-natural")
+            (engines.models.model_dir() / "schaerfen-stark.onnx").write_bytes(b"x")
+            self.assertEqual([m["id"] for m in engines.models.sharpeners()], ["net-strong"])
+
+
 class Violet(unittest.TestCase):
     """Stray light: twigs before a bright sky come out of the lens violet."""
 

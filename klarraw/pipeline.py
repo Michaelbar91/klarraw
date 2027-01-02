@@ -173,7 +173,8 @@ def denoise(frame, settings, region=None, progress=None, stop=lambda: False, cle
     engine = models.MODELS[mid]["engine"]
     y, x, h, w = region or (0, 0, *frame.shape)
     stray = settings.lens and engine == "klar"
-    if stray and region and clean is None:  # a cut-out needs its surroundings to tell stray light
+    if (stray or settings.sharpen in models.SHARPENERS) and region and clean is None:
+        # a cut-out needs its surroundings to tell stray light, and the networks to sharpen
         top, left = (max(0, v - native.AROUND) // 12 * 12 for v in (y, x))
         region = top, left, min(frame.shape[0], y + h + native.AROUND) - top, min(frame.shape[1], x + w + native.AROUND) - left
     else:
@@ -196,11 +197,12 @@ def denoise(frame, settings, region=None, progress=None, stop=lambda: False, cle
         clean = native.violet(clean, frame.wb)
         if models.MODELS[mid].get("settle"):  # made and measured for the network that leaves but a seam
             clean = native.seam(clean, frame.wb)
-    clean, region = clean[here], (y, x, h, w)
+    wide, clean, region = (clean, (top, left)), clean[here], (y, x, h, w)
     if stop():
         raise engines.Stopped
     # the picture is sharpened, what is given back of the noise is not
-    detail = sharpen.apply(frame, clean, region, level, engine, mid)
+    detail = sharpen.apply(frame, clean, region, level, engine, mid, wide, settings.threads, stop)
+    del wide
     if luma < 1 or chroma < 1 or detail is not None:
         give_back(clean, noise, frame.wb, luma, chroma, detail, _grain(frame))
     return clean, mid, luma

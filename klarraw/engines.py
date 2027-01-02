@@ -32,6 +32,7 @@ class Stopped(Exception):
 
 
 _sessions = {}
+_sharpeners = {}  # small, and at work on one picture while the next is being denoised
 _lock = threading.Lock()
 
 
@@ -50,23 +51,25 @@ def session(model, kind, threads=0, device="cpu"):
     with _lock:
         if key not in _sessions:
             _forget()  # one at a time: each holds gigabytes, and loads in a second or two
-            if devices.ov:
-                _sessions[key] = devices.Session(models.weights(model, kind), device, threads)
-                return _sessions[key]
-            so = ort.SessionOptions()
-            so.log_severity_level = 3
-            if not threads and native.cores() < (os.cpu_count() or 1):
-                threads = native.cores()  # onnxruntime would count the whole machine
-            so.intra_op_num_threads = threads
-            _sessions[key] = ort.InferenceSession(
-                models.weights(model, kind), so, providers=["CPUExecutionProvider"]
-            )
+            _sessions[key] = _open(models.weights(model, kind), device, threads)
         return _sessions[key]
+
+
+def _open(weights, device, threads):
+    if devices.ov:
+        return devices.Session(weights, device, threads)
+    so = ort.SessionOptions()
+    so.log_severity_level = 3
+    if not threads and native.cores() < (os.cpu_count() or 1):
+        threads = native.cores()  # onnxruntime would count the whole machine
+    so.intra_op_num_threads = threads
+    return ort.InferenceSession(weights, so, providers=["CPUExecutionProvider"])
 
 
 def release():
     """Forget the loaded models and hand their memory back."""
     with _lock:
+        _sharpeners.clear()
         _forget()
 
 
@@ -119,6 +122,43 @@ def settle(frame, img, region):
         base = max(float(np.quantile(light, 0.05)) / 10, 2e-4)
         img = native.settle(frame.x[y : y + h, x : x + w], img, cfa, frame.a, frame.b, wb, base, sigma)
     return img
+
+
+RIM = 80  # pixels around a tile, more than the network that sharpens looks
+
+
+def sharper(level, lum, noise, blur, region, threads=0, stop=lambda: False):
+    """Linear luma `lum` sharpened by the network of `level`, for its part `region`. `noise`: that
+    of the picture before denoising, a * level + b; `blur`: rows, columns of lum -> sigma there."""
+    with _lock:
+        if (level, threads) not in _sharpeners:
+            _sharpeners.clear()
+            _sharpeners[level, threads] = _open(models.sharpener(level), "cpu", threads)
+        s = _sharpeners[level, threads]
+    name = s.get_inputs()[0].name
+    a, b = (np.float32(v) for v in noise)
+    low = max(float(0.375 * a * a + b) ** 0.5, 1e-6)
+    white = np.float32(2 / ((a + low * low) ** 0.5 + low))  # where 1 comes to lie once the noise is evened
+    y0, x0, h, w = region
+    tile = 1024 if h * w > 1024**2 else 512
+    out = np.empty((h, w), np.float32)
+    for y in range(0, h, tile):
+        for x in range(0, w, tile):
+            if stop():
+                raise Stopped
+            ys, xs = (np.arange(-RIM, tile + RIM) + v for v in (y0 + y, x0 + x))
+            part = lum[np.ix_(_fold(ys, lum.shape[0]), _fold(xs, lum.shape[1]))]
+            even = 2 * part / (np.sqrt(a * part + low * low) + low)
+            feed = np.empty((1, 3, *part.shape), np.float32)
+            feed[0, 0], feed[0, 1] = even / white, (np.log2(1 / white) + 10) / 10
+            feed[0, 2] = blur(np.clip(ys, 0, lum.shape[0] - 1), np.clip(xs, 0, lum.shape[1] - 1))
+            d = even + s.run(None, {name: feed})[0][0, 0] * white
+            new = np.maximum(a * d * d / 4 + d * low, 0)[RIM:-RIM, RIM:-RIM]
+            if not np.isfinite(new).all():
+                raise RuntimeError("Das Schärfen lieferte ungültige Werte")
+            cut = out[y : y + tile, x : x + tile]
+            cut[:] = new[: cut.shape[0], : cut.shape[1]]
+    return out
 
 
 def _each(s, jobs):

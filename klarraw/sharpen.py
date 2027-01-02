@@ -4,7 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
-from . import native, texture
+from . import engines, models, native, texture
 
 TILE = 128
 LUMA = np.array([0.25, 0.5, 0.25], np.float32)
@@ -26,6 +26,9 @@ LEVELS = {
     "standard": (0.2, 1.4, 0.25),  # closest to DxO PureRAW's standard on 8 pictures, ISO 2500 to 12800
     "strong": (0.0, 1.8, 0.35),
     "hard": (0.0, 2.3, 0.45),
+    # KlarRaw's own networks, engines.sharper: how strong is in them, the numbers only serve the grain
+    "net-natural": (0.2, 1.0, 0.25),
+    "net-strong": (0.2, 1.0, 0.25),
 }
 # structure over noise at which sharpening starts and is full, by the noise a model leaves.
 # Fitted on pairs of ISO 12800/51200 and ISO 100 pictures: below, it takes the result away
@@ -253,9 +256,10 @@ def _faint(model, gate, noise):
     return tuple(a ** (1 - t) * b**t if t < 1 else b for a, b in zip(FAINT[model], gate))
 
 
-def apply(frame, rgb, region, level, engine, model=None):
+def apply(frame, rgb, region, level, engine, model=None, wide=None, threads=0, stop=lambda: False):
     """Sharpen camera RGB of `region` in place: Richardson-Lucy deconvolution of the luma in
-    linear light, stronger towards the corners, held back where only noise is left.
+    linear light, stronger towards the corners, held back where only noise is left. Or by one of
+    the networks; `wide`: for them, a larger picture that `rgb` is cut from, and where it begins.
     -> how much of the taken noise to give back per pixel, or None."""
     if not LEVELS[level]:
         return None
@@ -274,11 +278,21 @@ def apply(frame, rgb, region, level, engine, model=None):
     sharp = native.deconvolve(lum, sigma, TILE, 12)
     gate = GATE.get(engine, GATE["greycard"])
     new, texture = native.sharpen_gate(lum, sharp, noise, *gate, amount, OVERSHOOT)
-    faint = _faint(model, gate, noise[0])
-    if faint != gate:  # noise is given back where there is as much structure as ever
-        new = native.sharpen_gate(lum, sharp, noise, *faint, amount, OVERSHOOT)[0]
-    if textured:  # noise would pass for fine detail
-        new = lum + in_focus(lum, own) * (new - lum)
+    net = level in models.SHARPENERS
+    if net:  # it tells by itself what is out of focus or noise, and leaves the feet of edges alone
+        img, (top, left) = wide or (rgb, (y0, x0))
+
+        def blur(y, x):
+            far = ((y + top + 0.5 - fh / 2) ** 2)[:, None] + (x + left + 0.5 - fw / 2) ** 2
+            return centre + (corner - centre) * far * 4 / (fh**2 + fw**2)
+
+        new = engines.sharper(level, np.maximum(img @ k, 0), noise, blur, (y0 - top, x0 - left, h, w), threads, stop) + np.float32(PEDESTAL)
+    else:
+        faint = _faint(model, gate, noise[0])
+        if faint != gate:  # noise is given back where there is as much structure as ever
+            new = native.sharpen_gate(lum, sharp, noise, *faint, amount, OVERSHOOT)[0]
+        if textured:  # noise would pass for fine detail
+            new = lum + in_focus(lum, own) * (new - lum)
     # not at clipped places: their neighbours' shape is not known, and next to them nothing gets
     # darker than it is around, for a share of that huge step would draw a black line
     for y in range(0, h, 256):
@@ -287,7 +301,8 @@ def apply(frame, rgb, region, level, engine, model=None):
         low = native.least(native.least(lum[a : y + 272], 1, 0), 1, 1)[y - a :][:256]
         if near is not None:
             new[s] += near[y - a :][:256] * np.maximum(low - new[s], 0)
-        _feet(lum, new, low, y)
+        if not net:
+            _feet(lum, new, low, y)
         keep = np.clip((0.97 - rgb[s].max(2)) / 0.07, 0, 1)
         f = np.clip(new[s] / lum[s], 0.25, 4)
         rgb[s] *= (1 + keep * (f - 1))[..., None]

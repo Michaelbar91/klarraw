@@ -158,7 +158,7 @@ function drawWatch(w) {
   $("wstate").className = w.on && w.message ? "Fehler" : w.on ? "fertig" : "";
   const s = w.settings, m = models.find((m) => m.id === s.model), d = devices.find((d) => d.id === w.device);
   $("wactive").textContent = !w.on ? "" : [`Überwacht ${w.folder}`, `Ergebnisse ${w.out ? "in " + w.out : "in KlarRaw neben den Bildern"}`, m ? m.name : "Modell " + (init.choices.find((c) => c.id === s.model) || { name: "Automatisch" }).name,
-    "Schärfe " + [...$("sharpen").options].find((o) => o.value === s.sharpen).textContent, d && devices.length > 1 && d.name, [...$("wevery").options].find((o) => +o.value === w.every)?.textContent,
+    "Schärfe " + ([...$("sharpen").options].find((o) => o.value === s.sharpen) || { textContent: s.sharpen }).textContent, d && devices.length > 1 && d.name, [...$("wevery").options].find((o) => +o.value === w.every)?.textContent,
     w.looked && "zuletzt nachgesehen " + new Date(w.looked * 1000).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" })].filter(Boolean).join(" · ");
   $("wlist").replaceChildren(...(w.items.length ? [table(w.items.slice().reverse().map((i) => [new Date(i.at * 1000).toLocaleString("de-DE", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }), ...row(i)]), ["Beginn", "Datei", "Status", "Modell, Stärke", "Zeit"])] : []));
 }
@@ -378,12 +378,13 @@ guard(async () => {
   $("version").textContent = init.version; $("datadir").textContent = "Ablage: " + init.data; $("quit").hidden = !init.local;
   $("model").append(...[...init.choices, ...denoisers()].map((m) => el("option", { value: m.id, textContent: m.name })));
   $("umodel").append(...models.filter((m) => m.enlarges).map((m) => el("option", { value: m.id, textContent: m.name })));
+  $("sharpen").append(...init.sharpeners.map((m) => el("option", { value: m.id, textContent: m.name })));
   $("threads").append(el("option", { value: 0, textContent: `Alle (${init.cores})` }));
   for (let i = 1; i < init.cores; i++) $("threads").append(el("option", { value: i, textContent: i }));
   const s = { ...init.defaults, ...(init.saved.settings || {}) };
   for (const [k, v] of Object.entries(s)) { const e = $(k); if (e) e.type === "checkbox" ? e.checked = v : e.value = v; }
   if (!$("threads").value) $("threads").value = 0;
-  if (!$("model").value) $("model").value = init.defaults.model; // its file is gone
+  for (const id of ["model", "sharpen"]) if (!$(id).value) $(id).value = init.defaults[id]; // its file is gone
   $("folder").value = init.saved.folder || ""; $("out").value = init.saved.out || ""; $("recursive").checked = !!init.saved.recursive; $("existing").value = init.saved.existing || "skip";
   const st = await call("status");
   $("wfolder").value = st.watch.folder; $("wout").value = st.watch.out; $("wevery").value = st.watch.every;

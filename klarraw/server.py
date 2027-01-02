@@ -666,6 +666,11 @@ def api_files(q):
 
 def ready_to_go(settings, out):
     loaded(models.needed(settings.model))
+    if settings.sharpen in models.SHARPENERS:
+        try:
+            models.sharpener(settings.sharpen)
+        except FileNotFoundError as e:
+            raise Refused(str(e)) from e
     writable(out)
 
 
@@ -840,7 +845,7 @@ def last_bench():
 
 
 def api_init(q):
-    return {"version": __version__, "models": models.status(), "choices": [{"id": k, **c} for k, c in models.CHOICES.items()], "saved": saved(), "cores": native.cores(),
+    return {"version": __version__, "models": models.status(), "choices": [{"id": k, **c} for k, c in models.CHOICES.items()], "sharpeners": models.sharpeners(), "saved": saved(), "cores": native.cores(),
             "defaults": asdict(pipeline.Settings()), "exiftool": bool(dng.exiftool()),
             "data": str(models.data_dir()), "local": Handler.hosts is not None}  # fmt: skip
 

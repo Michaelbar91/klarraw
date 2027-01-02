@@ -76,6 +76,10 @@ Ziehen in einem Bild verschiebt alle gemeinsam.
   an den schärfsten Kanten. Wo nur Rauschen übrig ist, wird nicht geschärft. Dazu kommt in Bereichen
   mit Struktur zusätzlich ein kleiner Teil der Feinheiten zurück, die das Entrauschen entfernt hat.
   Danach im RAW-Konverter die Eingangsschärfung ausschalten oder senken. „Aus“ lässt alles unverändert.
+  „Netz Natürlich“ und „Netz Stark“ sind eigene Netze zum Schärfen, bisher nur als Dateien (`schaerfen-natuerlich.onnx`,
+  `schaerfen-stark.onnx`, Ordner wie bei KlarRaw 2); erst wenn sie dort liegen, stehen sie zur Wahl. Sie ziehen deutlich
+  weniger Säume an Kanten und lassen Unscharfes in Ruhe. „Natürlich“ bleibt nah an dem, was im Bild steckt, „Stark“ hebt
+  Fell, Federn und Gewebe kräftiger hervor. Sie rechnen auf der CPU, bei 50 MP rund eine halbe Minute zusätzlich.
 - **Objektivfehler korrigieren**: gleicht Verzeichnung, dunkle Ecken und Farbsäume aus, mit den Daten,
   die Sony- und Fujifilm-Kameras zum Objektiv ins RAW schreiben. Fehlen sie (alte Kameras, manuelle
   Objektive), bleibt das Bild geometrisch unverändert. Liegen Rot und Blau als Ganzes neben Grün, was
