@@ -87,7 +87,8 @@ Ziehen in einem Bild verschiebt alle gemeinsam.
   wenn das Bild es deutlich zeigt). Mit KlarRaw 2 misst es den Versatz beider Farben am entrauschten Bild,
   auch den, der zum Rand hin wächst, und gleicht ihn ganz aus. Bei KlarRaw 2 und 3 verlieren außerdem dunkle
   Stellen dicht neben Hellem (Äste vor dem Himmel) das Violett, das ein offenes Objektiv dorthin streut; was
-  Streulicht nicht erklärt, etwa violette Blüten, behält seine Farbe. KlarRaw 3 nimmt außerdem den schmalen
+  Streulicht nicht erklärt, etwa violette Blüten, behält seine Farbe. Bei KlarRaw 3 rückt es Rot und Blau
+  außerdem an feiner Zeichnung (Federn, Fell) Stelle für Stelle auf Grün und nimmt den schmalen
   Farbsaum weg, der an Dunklem neben hellen Kanten bleibt (weiße Schrift auf schwarzem Gehäuse), gemessen an der
   Farbe derselben Fläche ein Stück daneben. Im RAW-Konverter dann kein Objektivprofil
   zusätzlich anwenden, sonst wird doppelt korrigiert.

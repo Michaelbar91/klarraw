@@ -253,7 +253,7 @@ def settle(x, img, cfa, a, b, wb, base, sigma):
     return out
 
 
-AROUND = 128  # pixels that `violet` and `seam` look beyond the ones they change
+AROUND = 128  # pixels that `register`, `violet` and `seam` look beyond the ones they change
 
 
 def _beside(name, img, wb):
@@ -269,6 +269,11 @@ def _beside(name, img, wb):
     with ThreadPoolExecutor(WORKERS) as pool:
         list(pool.map(work, [(y, x) for y in range(0, h, n) for x in range(0, w, n)]))
     return out
+
+
+def register(img, wb):
+    """`img` with red and blue moved onto green, place by place, where fine detail shows them apart."""
+    return _beside("klar_register", img, wb)
 
 
 def violet(img, wb):

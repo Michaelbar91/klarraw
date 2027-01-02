@@ -2,6 +2,7 @@
  * - klar_block_stats: per-block mean and noise residual (after greycard's estimate_noise)
  * - klar_hot_pixels:  isolated hot photosites, any CFA with a period of up to 6
  * - klar_settle:      colour of areas as the sensor saw it, after denoising
+ * - klar_register:    red and blue laid onto green where the picture shows them apart
  * - klar_violet:      light from beside that the lens left in dark places, violet
  * - klar_seam:        the narrow seam of it that stays beside bright edges
  * - klar_ljpeg:       lossless JPEG (SOF3, predictor 1, 3 components, 16 bit) for DNG tiles
@@ -981,6 +982,107 @@ API int klar_seam(const float *img, float *out, int fh, int fw, const float *wb,
                 if (e > 0) v[c] -= (e < most ? e : most) * sure * from_cells(often + c * nc, ny, nx, y, x) / wb[c];
             }
         }
+    free(m);
+    return 0;
+}
+
+/* Cubic convolution (-0.75): the four weights for a place `f` beyond the second sample. */
+static inline void cubic(float f, float *k) {
+    const float a = -0.75f, g = 1 - f, s = 1 + f;
+    k[0] = ((a * s - 5 * a) * s + 8 * a) * s - 4 * a;
+    k[1] = ((a + 2) * f - (a + 3)) * f * f + 1;
+    k[2] = ((a + 2) * g - (a + 3)) * g * g + 1;
+    k[3] = 1 - k[0] - k[1] - k[2];
+}
+
+/* A network that takes the lens's lateral fringes away does so unevenly, and no shift of the
+ * whole picture can mend the rest. Here red and blue are measured against green in the
+ * surroundings of each place, on fine detail: colour = share * green + shift * its slope. Where
+ * the shift explains much of what differs they are moved by it, at most FURTHEST pixels; nothing
+ * is damped. The arguments are klar_violet's, and it comes before that. */
+#define FURTHEST 1.2f
+#define FAINTEST 0.004f /* detail, relative to the brightness around */
+API int klar_register(const float *img, float *out, int fh, int fw, const float *wb, int around, int y0, int y1, int x0, int x1) {
+    const int a = y0 - around < 0 ? 0 : (y0 - around) / CELL * CELL, b = x0 - around < 0 ? 0 : (x0 - around) / CELL * CELL;
+    const int h = (y1 + around < fh ? y1 + around : fh) - a, w = (x1 + around < fw ? x1 + around : fw) - b;
+    const int ny = (h + CELL - 1) / CELL, nx = (w + CELL - 1) / CELL;
+    const size_t n = (size_t)h * w, nc = (size_t)ny * nx;
+    float *m = malloc((7 * n + 20 * nc) * sizeof(float));
+    if (!m) return -1;
+    float *band[3] = {m, m + n, m + 2 * n}, *v = m + 3 * n, *wide = v + n, *t = wide + n, *even = t + n;
+    float *sum = even + n, *shift = sum + 14 * nc, *cell = shift + 4 * nc, *tc = cell + nc;
+    for (int c = 0; c < 3; c++) {
+        for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++) v[(size_t)y * w + x] = img[3 * ((size_t)(a + y) * fw + b + x) + c] * wb[c];
+        soften(v, band[c], t, h, w, 0.6f), soften(v, wide, t, h, w, 3);
+        for (size_t o = 0; o < n; o++) band[c][o] -= wide[o], even[o] = (c ? even[o] : 0) + v[o] / 3;
+    }
+    for (size_t o = 0; o < n; o++) v[o] = even[o] > 0 ? even[o] : 0;
+    soften(v, even, t, h, w, 4);
+    for (size_t o = 0; o < n; o++) even[o] = 1 / ((even[o] + 0.002f) * (even[o] + 0.002f));
+    const float *g = band[1];
+    for (int cy = 0; cy < ny; cy++)
+        for (int cx = 0; cx < nx; cx++) {
+            float s[14] = {0};
+            int count = 0;
+            for (int y = cy * CELL; y < (cy + 1) * CELL && y < h; y++)
+                for (int x = cx * CELL; x < (cx + 1) * CELL && x < w; x++, count++) {
+                    const size_t o = (size_t)y * w + x;
+                    float gy = 0, gx = 0;
+                    if (y > 1 && y + 2 < h) gy = (8 * (g[o - w] - g[o + w]) - (g[o - 2 * w] - g[o + 2 * w])) / 12;
+                    if (x > 1 && x + 2 < w) gx = (8 * (g[o - 1] - g[o + 1]) - (g[o - 2] - g[o + 2])) / 12;
+                    const float k = even[o], f = g[o], p = band[0][o], q = band[2][o];
+                    s[0] += k * f * f, s[1] += k * f * gy, s[2] += k * f * gx, s[3] += k * gy * gy, s[4] += k * gy * gx, s[5] += k * gx * gx;
+                    s[6] += k * f * p, s[7] += k * gy * p, s[8] += k * gx * p, s[9] += k * p * p;
+                    s[10] += k * f * q, s[11] += k * gy * q, s[12] += k * gx * q, s[13] += k * q * q;
+                }
+            for (int i = 0; i < 14; i++) sum[i * nc + (size_t)cy * nx + cx] = s[i] / count;
+        }
+    for (int i = 0; i < 14; i++) {
+        memcpy(cell, sum + i * nc, nc * sizeof(float));
+        soften(cell, sum + i * nc, tc, ny, nx, 2); /* 8 pixels */
+    }
+    const double least = 0.25 * FAINTEST * FAINTEST;
+    float any = 0;
+    for (size_t o = 0; o < nc; o++) {
+        const double ff = sum[o] + least, fy = sum[nc + o], fx = sum[2 * nc + o], yy = sum[3 * nc + o] + least, yx = sum[4 * nc + o], xx = sum[5 * nc + o] + least;
+        const double c0 = yy * xx - yx * yx, c1 = fx * yx - fy * xx, c2 = fy * yx - fx * yy, det = ff * c0 + fy * c1 + fx * c2;
+        for (int c = 0; c < 2; c++) {
+            const float *s = sum + (6 + 4 * c) * nc + o;
+            const double p = s[0], q = s[nc], r = s[2 * nc], all = s[3 * nc];
+            const double share = (c0 * p + c1 * q + c2 * r) / det;
+            const double down = (c1 * p + (ff * xx - fx * fx) * q + (fy * fx - ff * yx) * r) / det;
+            const double right = (c2 * p + (fy * fx - ff * yx) * q + (ff * yy - fy * fy) * r) / det;
+            float *dy = shift + 2 * c * nc + o, *dx = dy + nc;
+            *dy = *dx = 0;
+            if (!(share > 0.05)) continue;
+            const double before = all - p * p / ff, after = all - share * p - down * q - right * r;
+            const float far = (float)(sqrt(down * down + right * right) / share);
+            const float sure = ramp((float)(1 - after / (before + 0.09 * FAINTEST * FAINTEST)), 0.2f, 0.5f) * (far > FURTHEST ? FURTHEST / far : 1);
+            *dy = (float)(down / share) * sure, *dx = (float)(right / share) * sure;
+            any += sure;
+        }
+    }
+    for (int y = y0; y < y1; y++) memcpy(out + 3 * ((size_t)y * fw + x0), img + 3 * ((size_t)y * fw + x0), 3 * (x1 - x0) * sizeof(float));
+    for (int y = y0 - a; any > 0 && y < y1 - a; y++)
+        for (int x = x0 - b; x < x1 - b; x++)
+            for (int c = 0; c < 3; c += 2) {
+                const float dy = from_cells(shift + c * nc, ny, nx, y, x), dx = from_cells(shift + (c + 1) * nc, ny, nx, y, x);
+                if (dy * dy + dx * dx <= 1e-6f) continue;
+                const int iy = (int)floorf(dy), ix = (int)floorf(dx);
+                float ky[4], kx[4], got = 0, lo = 1e9f, hi = -1e9f;
+                cubic(dy - iy, ky), cubic(dx - ix, kx);
+#define AT(j, i) img[3 * ((size_t)(a + y + (j) < 0 ? 0 : a + y + (j) >= fh ? fh - 1 : a + y + (j)) * fw + (b + x + (i) < 0 ? 0 : b + x + (i) >= fw ? fw - 1 : b + x + (i))) + c]
+                for (int j = 0; j < 4; j++)
+                    for (int i = 0; i < 4; i++) got += ky[j] * kx[i] * AT(iy + j - 1, ix + i - 1);
+                for (int j = -2; j <= 2; j++) /* no overshoot */
+                    for (int i = -2; i <= 2; i++) {
+                        const float z = AT(j, i);
+                        lo = z < lo ? z : lo, hi = z > hi ? z : hi;
+                    }
+#undef AT
+                out[3 * ((size_t)(a + y) * fw + b + x) + c] = got < lo ? lo : got > hi ? hi : got;
+            }
     free(m);
     return 0;
 }

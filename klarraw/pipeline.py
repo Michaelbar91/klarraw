@@ -193,9 +193,12 @@ def denoise(frame, settings, region=None, progress=None, stop=lambda: False, cle
         noise = noisy - clean[here]
     if apart:
         clean = native.align(clean, (top, left), frame.shape, *apart, native.near_white(clean), frame.wb)
-    if stray:
+    if stray:  # the other two were made and measured for the network that leaves but a rest of the fringes
+        rest = models.MODELS[mid].get("settle")
+        if rest:
+            clean = native.register(clean, frame.wb)
         clean = native.violet(clean, frame.wb)
-        if models.MODELS[mid].get("settle"):  # made and measured for the network that leaves but a seam
+        if rest:
             clean = native.seam(clean, frame.wb)
     wide, clean, region = (clean, (top, left)), clean[here], (y, x, h, w)
     if stop():

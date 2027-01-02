@@ -957,6 +957,50 @@ class Fringes(unittest.TestCase):
         self.assertIsNone(told["klarraw3", "whole"])
 
 
+class Register(unittest.TestCase):
+    """What a network leaves of lateral fringes, different from place to place."""
+
+    WB = np.float32([2.0, 1.0, 1.6])
+
+    def feathers(self, shift=0.0, h=600, w=800):
+        """Fine detail of one colour; red lies `shift` pixels to the right on the left half, and to
+        the left on the right half, blue the other way."""
+        rng = np.random.default_rng(8)
+        x = np.fft.fftfreq(w)
+        fine = native.smooth(rng.normal(0, 1, (h, w)).astype(np.float32), 1.5)
+        fine = 0.35 + 0.1 * fine / fine.std()
+
+        def moved(by):
+            return np.real(np.fft.ifft(np.fft.fft(fine, axis=1) * np.exp(-2j * np.pi * x * by), axis=1))
+
+        left = np.arange(w) < w // 2
+        red, blue = (np.where(left, moved(s), moved(-s)) for s in (shift, -shift))
+        return (np.stack([0.9 * red, fine, 1.1 * blue], 2) / self.WB).astype(np.float32)
+
+    def test_red_and_blue_go_back_on_either_side(self):
+        true, img = self.feathers(), self.feathers(0.6)
+        got = native.register(img, 3 * self.WB)  # only the ratio counts
+        np.testing.assert_array_equal(got[..., 1], img[..., 1])
+        for part in (np.s_[60:-60, 60:340], np.s_[60:-60, 460:740]):
+            before, after = (np.abs(v - true)[part][:, :, ::2].mean() for v in (img, got))
+            self.assertLess(after, 0.15 * before)
+
+    def test_without_a_shift_nothing_moves(self):
+        img = self.feathers()
+        np.testing.assert_allclose(native.register(img, self.WB), img, atol=1e-3)
+        rng = np.random.default_rng(9)  # every colour a pattern of its own: a fabric
+        cloth = np.stack([native.smooth(rng.normal(0, 1, (400, 500)).astype(np.float32), 1.5) for _ in range(3)], 2)
+        cloth = (0.35 + 0.1 * cloth / cloth.std()) / self.WB
+        inner = np.s_[10:-10, 10:-10]  # the outermost rows repeat, which may look like a shift
+        np.testing.assert_allclose(native.register(cloth, self.WB)[inner], cloth[inner], atol=2e-3)
+
+    def test_tiles_do_not_show(self):
+        img = np.tile(self.feathers(0.5), (2, 2, 1))
+        whole, a = native.register(img, self.WB), native.AROUND
+        part = native.register(img[840:1180, 840:1340], self.WB)
+        np.testing.assert_allclose(part[a:-a, a:-a], whole[840 + a : 1180 - a, 840 + a : 1340 - a], atol=1e-5)
+
+
 class SharpeningNetworks(unittest.TestCase):
     """engines.sharper around a stand-in for the network."""
 
